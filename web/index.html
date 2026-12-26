@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Xbot 管理中心</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 19V9l9-6 9 6v10q0 2-2 2H5q-2 0-2-2Z M9 16h6"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 21V7q0-4 4-4h9q4 0 4 4v6q0 4-4 4H9Z M9 8h7m-7 4h4"/></symbol>
+      <symbol id="i-notes" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M9 3v18M13 9h3m-3 4h2"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="11" cy="8" r="4"/><path d="M3 20q1-6 8-6t8 6m1-17v4m-2-2h4"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="m3 5 3-2m12 0 3 2m-9 6v4l3 2"/></symbol>
+      <symbol id="i-config" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h11m5 0h2M3 18h3m5 0h10"/><circle cx="10.5" cy="6" r="2.5"/><circle cx="16.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></symbol>
+      <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9c0-4 6-4 6 0 0 3-3 2-3 5m0 3v.1"/></symbol>
+      <symbol id="i-mode" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 1 0-17" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-exit" viewBox="0 0 24 24"><path d="M12 3v9M6 6a9 9 0 1 0 12 0"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-delete" viewBox="0 0 24 24"><path d="M4 6h16m-11 0V3h6v3M6 6l1 15h10l1-15m-8 5v5m4-5v5"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
+      <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M2 12h20m-14-4h8m-8 8h8"/></symbol>
+      <symbol id="i-find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
+    </defs>
+  </svg>
+  <aside>
+    <header class="brand"><img src="/icon.svg" width="39" height="39" alt=""><strong>Xbot</strong><span>管理中心</span></header>
+    <nav aria-label="管理中心">
+      <a href="#home" aria-current="page"><svg><use href="#i-home"/></svg>运行总览</a>
+      <a href="#messages"><svg><use href="#i-chat"/></svg>聊天记录</a>
+      <a href="#memory"><svg><use href="#i-notes"/></svg>长期记忆</a>
+      <a href="#roles"><svg><use href="#i-user"/></svg>角色设定</a>
+      <a href="#tasks"><svg><use href="#i-clock"/></svg>定时提醒</a>
+      <a href="#settings"><svg><use href="#i-config"/></svg>模型设置</a>
+      <a href="#help"><svg><use href="#i-help"/></svg>使用帮助</a>
+    </nav>
+    <footer>
+      <button class="flat" id="quit"><svg><use href="#i-exit"/></svg>退出 Xbot</button>
+      <span id="version"></span>
+    </footer>
+  </aside>
+  <main>
+    <header class="top">
+      <h1 id="title">运行总览</h1>
+      <span class="service" id="service" role="status">正在连接本机</span>
+      <button id="theme" class="icon" title="切换主题" aria-label="切换主题"><svg><use href="#i-mode"/></svg></button>
+    </header>
+    <div class="banner" role="alert" id="offline" hidden></div>
+    <div class="banner" role="status" id="notice" hidden></div>
+    <noscript>请使用已启用 JavaScript 的浏览器访问管理中心。</noscript>
+    <div id="loading" class="empty">正在读取设置…</div>
+    <section id="home" hidden>
+      <div id="intro" class="intro">
+        <div><h2>欢迎使用 Xbot</h2><p>连接 AI 模型并绑定微信，即可在微信里聊天、看图和制作文件。</p></div>
+        <svg viewBox="0 0 256 128" class="drawing" aria-hidden="true">
+          <path d="M0 87C70 15 158 177 256 38M6 111C94 14 150 131 256 14" fill="none" stroke="currentColor" opacity=".24"/>
+          <g transform="rotate(10 174 76)">
+            <path d="M144 40h51q18 0 18 18v23q0 14-13 17l2 16-22-15h-36q-18 0-18-18V58q0-18 18-18" fill="#76dcb9"/>
+            <path d="M165 62h28m-29 13h17" fill="none" stroke="#125756" stroke-width="5" stroke-linecap="round"/>
+          </g>
+          <g transform="rotate(-8 111 59)">
+            <path d="M79 17h55q24 0 24 24v26q0 22-24 22h-32l-24 17 2-17Q56 89 56 67V41q0-24 23-24" fill="#185571"/>
+            <path d="M86 46l14 15m0-15L86 61m38-17v19" stroke="white" stroke-linecap="round" stroke-width="6"/>
+          </g>
+          <path d="M177 7q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13" fill="#339b8c"/>
+          <circle cx="44" cy="31" r="4" fill="#55c6a6"/><circle cx="226" cy="92" r="3" fill="#3688a6"/>
+        </svg>
+      </div>
+      <div class="grid">
+        <div id="setup"></div>
+        <article id="connection">
+          <h2><span class="step" id="step2">2</span>连接微信</h2>
+          <div id="pairing" class="pairing">
+            <svg id="scan-icon"><use href="#i-scan"/></svg>
+            <img id="qr" width="245" height="245" hidden alt="请使用手机微信扫码绑定">
+            <div id="wx-status" class="status" role="status"></div>
+            <p id="wx-info"></p>
+            <form id="pin-form" hidden>
+              <label for="pin">微信验证码</label>
+              <input id="pin" placeholder="输入验证码" inputmode="numeric" pattern="[0-9]{4,8}" title="请输入手机上显示的 4 至 8 位数字" autocomplete="off" maxlength="8" required>
+              <button class="primary">确认</button>
+            </form>
+          </div>
+          <div class="actions center">
+            <button id="login" class="primary">微信扫码绑定</button>
+            <button id="logout" hidden>解除绑定</button>
+          </div>
+          <div role="status" class="feedback" id="wx-result"></div>
+        </article>
+        <div id="summary" hidden>
+          <article>
+            <h2>本机使用情况</h2>
+            <div class="usage">
+              <div>聊天消息<strong id="count"></strong></div>
+              <div>进行中<strong id="active"></strong></div>
+              <div>API 请求<strong id="calls"></strong></div>
+              <div>输入 Token<strong id="input"></strong></div>
+              <div>输出 Token<strong id="output"></strong></div>
+            </div>
+            <a class="accent" href="#messages">查看聊天记录 →</a>
+          </article>
+          <article>
+            <div class="row"><h2>当前模型</h2><a href="#settings" class="accent">修改设置</a></div>
+            <dl id="current-models"></dl>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section id="settings" hidden>
+      <article id="model-card">
+        <h2><span class="step" id="step1">1</span>配置 AI 模型</h2>
+        <form id="config" autocomplete="off">
+          <fieldset id="fields">
+            <label for="key">OpenAI 密钥 <span>API Key</span></label>
+            <div class="inline">
+              <input id="key" type="password" autocomplete="new-password" placeholder="粘贴你的 API Key" spellcheck="false">
+              <button id="models" type="button">获取模型</button>
+            </div>
+            <label for="model">对话模型</label>
+            <input id="model" list="chat-options" placeholder="获取后选择，或直接填写模型名称" spellcheck="false" required>
+            <datalist id="chat-options"></datalist>
+            <details id="extra">
+              <summary>图像与语音模型 <span>可选</span></summary>
+              <label for="image-model">生图与修图</label>
+              <input id="image-model" list="image-options" placeholder="选择或填写图像模型" spellcheck="false">
+              <datalist id="image-options"></datalist>
+              <label for="speech-model">语音识别</label>
+              <input id="speech-model" list="speech-options" placeholder="选择或填写转写模型" spellcheck="false">
+              <datalist id="speech-options"></datalist>
+            </details>
+            <div class="actions">
+              <button id="save" class="primary">保存设置</button>
+              <button id="test" type="button">测试连接</button>
+            </div>
+          </fieldset>
+          <div class="feedback" id="config-result" role="status"></div>
+          <p class="fine">密钥保存在本机。对话和附件会按需发送给 OpenAI，测试与调用可能产生费用。</p>
+        </form>
+      </article>
+    </section>
+    <section id="messages" hidden>
+      <label class="search"><svg><use href="#i-find"/></svg><input type="search" id="query" placeholder="搜索聊天内容" aria-label="搜索聊天内容" autocomplete="off"></label>
+      <div class="row" id="chat-actions">
+        <span class="feedback" id="chat-result" role="status"></span>
+        <button id="latest" class="flat" hidden>回到最新消息 ↓</button>
+      </div>
+      <article id="thread" tabindex="0" aria-label="历史消息">
+        <button id="older" class="flat" hidden>加载更早的消息</button>
+        <div id="stream"></div>
+      </article>
+    </section>
+    <section id="library" hidden>
+      <div class="row">
+        <p id="explain"></p>
+        <div class="actions">
+          <button id="import" title="支持 SKILL.md、Markdown、JSON 和 PNG 角色卡，最大 4 MB">导入角色</button>
+          <input type="file" accept=".md,.markdown,.json,.png" id="role-file" hidden>
+          <button class="primary" id="add"><svg><use href="#i-plus"/></svg><span></span></button>
+        </div>
+      </div>
+      <div class="feedback" id="list-result" role="status"></div>
+      <div id="list"></div>
+    </section>
+    <section id="help" hidden><article><h2>在微信里使用 Xbot</h2><div id="guide"></div></article></section>
+  </main>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="editor-form">
+      <div class="row"><h2 id="editor-title"></h2><button type="button" id="close" class="flat icon" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+      <label id="name-field">角色名称<input id="name" maxlength="48" autocomplete="off"></label>
+      <label id="mode-field">提醒方式
+        <select id="mode">
+          <option value="remind">发送固定文字</option>
+          <option value="run">让 AI 执行请求</option>
+        </select>
+      </label>
+      <p id="mode-note" class="fine"></p>
+      <label for="content" id="content-label"></label>
+      <textarea id="content" rows="5" required></textarea>
+      <div id="schedule" class="inline">
+        <label>提醒时间（本机）<input type="datetime-local" id="when"></label>
+        <label>重复<select id="repeat">
+          <option value="once">仅一次</option>
+          <option value="daily">每天</option>
+          <option value="weekdays">周一至周五</option>
+          <option value="weekly">每周</option>
+          <option value="monthly">每月</option>
+        </select></label>
+      </div>
+      <div class="feedback" id="editor-result" role="status"></div>
+      <div class="actions end"><button id="cancel" type="button">取消</button><button class="primary" id="apply">保存</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

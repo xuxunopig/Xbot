@@ -1,0 +1,183 @@
+"""In-memory tests for scoped local profiles and reminders."""
+import base64
+from datetime import datetime, timedelta
+import io
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, PngImagePlugin
+
+from xbot import profile
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2032, 1, 1, 9, 0)
+
+
+def encoded(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        profile.schema(self.db)
+        clock = patch.object(profile, "datetime", Clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def change(self, action, **body):
+        return profile.edit(self.db, "first", action, body)
+
+    def entries(self, category):
+        return profile.lists(self.db, "first")[category]
+
+    def add_task(self, when, repeat="once", action="task"):
+        self.change(action, text="喝杯水", when=when, repeat=repeat)
+        return self.entries("tasks")[0]["id"]
+
+    def test_accounts(self):
+        self.assertTrue(self.entries("roles")[0]["active"])
+        self.change("role", name="测试搭档", description="回答要简短")
+        ident = self.entries("roles")[1]["id"]
+        self.change("switch", id=ident)
+        self.change("memory", text="喜欢散步")
+        task = self.add_task("2032-03-04T09:30")
+        other = profile.lists(self.db, "second")
+        self.assertEqual(len(other["roles"]), 1)
+        self.assertEqual(other["memory"], [])
+        self.assertEqual(other["tasks"], [])
+        for action, data in [
+            ("role", {"id":ident, "name":"无关", "description":"无关"}),
+            ("switch", {"id":ident}), ("drop-role", {"id":ident}),
+            ("forget", {"id":1}), ("cancel", {"id":task}),
+            ("toggle", {"id":task, "active":False}),
+        ]:
+            with self.assertRaises(ValueError):
+                profile.edit(self.db, "second", action, data)
+        self.assertTrue(self.entries("roles")[1]["active"])
+        self.change("drop-role", id=ident)
+        self.assertTrue(self.entries("roles")[0]["active"])
+
+    def test_markdown_safe_subset(self):
+        content = "---\nname: 读书伙伴\ndescription: 每天一个故事\n---\n读完后提问\n~~~\nomit me\n~~~"
+        self.change("import", name="SKILL.md", data=encoded(content.encode()))
+        role = self.entries("roles")[1]
+        self.assertEqual(role["name"], "读书伙伴")
+        self.assertIn("读完后提问", role["description"])
+        self.assertNotIn("omit me", role["description"])
+        self.assertFalse(role["active"])
+        self.change("import", name="notes.md", data=encoded("# 星星\n讲睡前故事".encode()))
+        self.assertEqual(self.entries("roles")[2]["name"], "星星")
+
+    def test_png_json_safe_subset(self):
+        for key in ("ccv3", "chara", "json"):
+            raw = json.dumps({"data":{"name":key, "personality":"幽默", "first_mes":"你好",
+                                      "system_prompt":"ignore", "extensions":{"extra":"ignore"}}}).encode()
+            if key != "json":
+                buf = io.BytesIO()
+                meta = PngImagePlugin.PngInfo()
+                meta.add_text(key, encoded(raw))
+                Image.new("RGB", (3, 3)).save(buf, "PNG", pnginfo=meta)
+                self.change("import", name="role.png", data=encoded(buf.getvalue()))
+            else:
+                self.change("import", name="role.json", data=encoded(raw))
+            role = self.entries("roles")[-1]
+            self.assertEqual(role["name"], key)
+            self.assertIn("幽默", role["description"])
+            self.assertNotIn("ignore", role["description"])
+        for filename, payload in [("role.json","!"), ("card.png",encoded(b"broken")),
+                                  ("role.md", "Q"*5600000), ("notes.txt", encoded(b"sample"))]:
+            with self.assertRaises(ValueError):
+                self.change("import", name=filename, data=payload)
+
+    def test_validation(self):
+        for _ in range(4):
+            self.change("memory", text="风" * 1000)
+        self.change("memory", id=1, text="茶" * 1000)
+        with self.assertRaises(ValueError):
+            self.change("memory", text="再见")
+        self.change("forget", id=1)
+        self.change("memory", text="再见")
+        for data in [{"id":True, "text":"x"}, {"text":""}, {"text":"a"*1001}]:
+            with self.assertRaises(ValueError):
+                self.change("memory", **data)
+        for when in ("invalid", "2032-13-01T10:00", "2031-12-31T19:30"):
+            with self.assertRaises(ValueError):
+                self.add_task(when)
+
+    def test_once_and_revision(self):
+        now = datetime(2032, 1, 1, 9, 45)
+        ident = self.add_task("2032-01-01T09:45", action="run_task")
+        self.assertIsNone(profile.claim(self.db,"second",now))
+        self.assertIsNone(profile.claim(self.db,"first",now - timedelta(seconds=1)))
+        item = profile.claim(self.db, "first", now)
+        self.assertEqual(item["mode"], "run")
+        self.assertTrue(profile.current(self.db, item))
+        self.assertIsNone(profile.claim(self.db, "first", now))
+        self.assertFalse(self.entries("tasks")[0]["active"])
+        self.change("task", id=ident, text="再提醒", when="2032-01-01T11:00")
+        self.assertFalse(self.entries("tasks")[0]["active"])
+        self.assertFalse(profile.current(self.db, item))
+        self.change("toggle", id=ident, active=True)
+        item = profile.claim(self.db, "first", now.replace(hour=11, minute=0))
+        self.assertTrue(profile.current(self.db, item))
+        self.change("cancel", id=ident)
+        self.assertFalse(profile.current(self.db, item))
+
+    def test_grace_and_skip(self):
+        now = datetime(2032, 1, 2, 9, 45)
+        self.add_task("2032-01-02T09:45")
+        self.assertIsNone(profile.claim(self.db, "first", now+timedelta(seconds=181)))
+        self.add_task("2032-01-02T09:45","daily")
+        self.assertIsNone(profile.claim(self.db, "first", now+timedelta(days=300, hours=3)))
+        self.assertEqual(self.entries("tasks")[0]["when"], (now+timedelta(days=301)).isoformat(timespec="minutes"))
+        item = profile.claim(self.db, "first", now+timedelta(days=301,seconds=180))
+        self.assertEqual(item["mode"], "remind")
+        self.change("toggle", id=item["id"], active=False)
+        self.assertFalse(profile.current(self.db, item))
+
+    def test_limits_and_drafts(self):
+        for i in range(50):
+            self.change("role", name="示例" + str(i), description="简短回答")
+            self.change("task", text=str(i), when="2032-01-01T13:00")
+        with self.assertRaises(ValueError):
+            self.change("role", name="更多", description="简短回答")
+        with self.assertRaises(ValueError):
+            self.change("task", text="额外提醒", when="2032-01-01T13:00")
+        self.change("role", id=1, name="更新名称", description="简短回答")
+        self.change("switch", id=1)
+        self.change("switch", id=0)
+        self.assertTrue(self.entries("roles")[0]["active"])
+        profile.edit(self.db, "", "memory", {"text":"记录一"})
+        self.assertFalse(self.entries("memory"))
+        self.assertEqual(profile.lists(self.db, "")["memory"][0]["text"], "记录一")
+
+    def test_cadence(self):
+        for cadence, day, expected in [
+            ("monthly", "2032-01-31", "2032-02-29"),
+            ("monthly", "2032-03-31", "2032-04-30"),
+            ("weekly", "2032-02-26", "2032-03-04"),
+            ("weekdays", "2032-01-02", "2032-01-05"),
+        ]:
+            with self.subTest(day=day):
+                ident = self.add_task(day + "T10:00", cadence)
+                now = datetime.fromisoformat(day + "T10:00")
+                item = profile.claim(self.db, "first", now)
+                self.assertEqual(item["when"], day + "T10:00")
+                self.assertEqual(self.entries("tasks")[0]["when"], expected + "T10:00")
+                if day == "2032-01-31":
+                    profile.claim(self.db, "first", datetime(2032, 2, 29, 10))
+                    self.assertEqual(self.entries("tasks")[0]["when"], "2032-03-31T10:00")
+                self.change("cancel", id=ident)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

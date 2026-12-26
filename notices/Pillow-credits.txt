@@ -1,0 +1,14 @@
+Xbot includes portions of Pillow 13.0.0 (MIT-CMU).
+The complete license and bundled component notices are in
+pillow-13.0.0.dist-info/licenses/LICENSE.
+
+The FreeType License (FTL) is used for FreeType 2.14.3.
+Portions of this software are copyright © 2026 The FreeType Project
+(https://freetype.org). All rights reserved.
+
+This software is based in part on the work of the Independent JPEG Group.
+This product includes software developed by the University of California,
+Berkeley, as part of the TIFF LZW compression code.
+This software includes code from XZ Utils (https://tukaani.org/xz/).
+
+The bundled libraries and their authors do not endorse this application.
