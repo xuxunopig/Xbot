@@ -65,6 +65,7 @@ aside footer {margin-top:auto;padding:12px 5px 0;border-top:1px solid var(--line
 main {width:100%;max-width:1180px;margin:0 auto;padding:26px clamp(20px,3.5vw,48px) 32px}
 .top {margin-bottom:24px}
 .top h1 {margin-right:auto}
+#account {width:auto;max-width:min(34vw,240px);padding:6px 10px;text-overflow:ellipsis}
 .service,.status {display:inline-flex;gap:9px;align-items:center;color:var(--muted);font-size:.94rem}
 .service::before,.status::before {content:"";width:7px;height:7px;flex-shrink:0;border-radius:50%;background:currentColor}
 .service[data-level=good]::before {background:var(--good);box-shadow:0 0 0 4px color-mix(in srgb,var(--good) 10%,transparent)}
@@ -93,6 +94,33 @@ summary {width:fit-content;cursor:pointer;color:var(--accent);font-weight:500}
 #config .actions {border-top:1px solid var(--line);padding-top:19px}
 #models {flex:none}
 #settings article,#help article {max-width:750px}
+.fold {margin-top:16px;padding-block:16px}
+.fold details {margin:0}
+.fold summary {width:100%;font-weight:600}
+.fold .actions {margin-top:14px}
+#extra,#advanced {margin:14px 0}
+#extra label,#advanced label,#provider-hint {margin-top:10px}
+#quota {width:100%;height:9px;accent-color:var(--accent);margin:7px 0 12px}
+#quota[data-full=true] {accent-color:var(--bad)}
+#usage-breakdown {margin-top:10px;overflow-x:auto}
+table {width:100%;border-collapse:collapse;font-size:.94rem;font-variant-numeric:tabular-nums}
+th,td {border-top:1px solid var(--line);text-align:right;padding:8px 4px;white-space:nowrap}
+th {color:var(--muted);font-weight:500}
+th:first-child,td:first-child {text-align:left;white-space:normal}
+#job-list .job {padding-top:12px;margin-top:12px;border-top:1px solid var(--line)}
+.job>div:first-child {flex:1 1 270px}
+.job p {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line;color:var(--ink)}
+.job small {display:block;margin-bottom:4px}
+.job .attachment {margin-top:5px}
+#preview {width:min(810px,94vw)}
+#preview-title {flex:1}
+#preview-body {margin-top:15px;text-align:center}
+#preview-body pre {text-align:left;max-height:62vh;overflow:auto;white-space:pre-wrap}
+#preview-body :is(img,video,audio) {max-width:100%;max-height:62vh}
+#preview-body audio {width:100%}
+.attachment {display:flex;align-items:center;gap:6px;max-width:100%}
+.attachment .file {min-width:0}
+.attachment button {flex:none;color:var(--accent)}
 .pairing {display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:204px;gap:9px;text-align:center;padding:22px 0}
 #scan-icon {width:60px;height:60px;padding:12px;background:var(--glow);color:var(--accent);border-radius:16px;margin-bottom:4px}
 #qr {max-width:100%;height:auto;image-rendering:pixelated;background:white;border-radius:6px}
@@ -174,6 +202,9 @@ dialog .end {margin-top:19px}
   .intro {padding:0 19px}
 }
 @media (max-width:680px) {
+  .service {font-size:0;gap:0}
+  #account {max-width:39vw;padding-inline:5px}
+  .top {gap:7px}
   .grid {display:flex;flex-direction:column}
   .grid>* {width:100%}
   .drawing {display:none}

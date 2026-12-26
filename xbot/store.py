@@ -39,6 +39,10 @@ CREATE INDEX IF NOT EXISTS timeline ON messages(scope,id);
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,msg INTEGER REFERENCES messages(id) ON DELETE CASCADE,name TEXT,content BLOB);
 CREATE INDEX IF NOT EXISTS attachments ON files(msg);
 CREATE TABLE IF NOT EXISTS usage(scope TEXT,model TEXT,calls INTEGER,input INTEGER,output INTEGER,PRIMARY KEY(scope,model));
+CREATE TABLE IF NOT EXISTS monthly(scope TEXT,month TEXT,tokens INTEGER,PRIMARY KEY(scope,month));
+CREATE TABLE IF NOT EXISTS quoted(scope TEXT,wire TEXT,msg INTEGER REFERENCES messages(id) ON DELETE CASCADE,part INTEGER,PRIMARY KEY(scope,wire));
+CREATE INDEX IF NOT EXISTS quoted_msg ON quoted(msg);
+CREATE TABLE IF NOT EXISTS references_in(msg INTEGER REFERENCES messages(id) ON DELETE CASCADE,wire TEXT,PRIMARY KEY(msg,wire));
 CREATE TABLE IF NOT EXISTS seen(mid TEXT PRIMARY KEY,arrival REAL);
 """
 
@@ -50,6 +54,13 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             profile.schema(db)
+            names={row[1] for row in db.execute("PRAGMA table_info(messages)")}
+            if "part" not in {row[1] for row in db.execute("PRAGMA table_info(quoted)")}:
+                db.execute("ALTER TABLE quoted ADD COLUMN part INTEGER")
+            for column,definition in (("parts_sent","INTEGER NOT NULL DEFAULT 0"),
+                                      ("parent","INTEGER"),("kind","TEXT NOT NULL DEFAULT ''")):
+                if column not in names:
+                    db.execute(f"ALTER TABLE messages ADD COLUMN {column} {definition}")
             db.execute("UPDATE messages SET state='interrupted' WHERE state='working'")
             db.execute("UPDATE messages SET state='unknown' WHERE state='sending'")
             if not self.get(db,"epoch"):
@@ -121,10 +132,12 @@ class Store:
                 return binding
             if old:
                 self._retire(db,old["scope"])
+                self.put(db,"profile_scope",old["scope"])
             epoch=secrets.token_hex(16)
             if binding:
                 owner=binding["owner"]
                 accounts=self.get(db,"accounts")
+                prior=self.get(db,"profile_scope") or next(iter(accounts.values()),"")
                 scope=accounts.get(owner)
                 if not scope:
                     scope=binding["scope"]
@@ -133,8 +146,23 @@ class Store:
                     if not accounts:
                         for table in ("memories","roles","tasks"):
                             db.execute(f"UPDATE {table} SET scope=? WHERE scope='' ",(scope,))
+                        snapshot=self.get(db,"backup/")
+                        if snapshot:
+                            snapshot["scope"]=scope
+                            for rows in snapshot["tables"].values():
+                                for row in rows:
+                                    row["scope"]=scope
+                            self.put(db,"backup/"+scope,snapshot)
+                            db.execute("DELETE FROM settings WHERE k='backup/'")
                     accounts[owner]=scope
                     self.put(db,"accounts",accounts)
+                if prior and prior!=scope:
+                    keys=("api","profiles","budget")
+                    self.put(db,"profile/"+prior,{k:self.get(db,k) for k in keys})
+                    saved=self.get(db,"profile/"+scope)
+                    for k in keys:
+                        self.put(db,k,saved.get(k,{}))
+                self.put(db,"profile_scope",scope)
                 binding=dict(binding,scope=scope,epoch=epoch)
             self.put(db,"epoch",epoch)
             self.put(db,"binding",binding)
@@ -144,30 +172,62 @@ class Store:
         with self.db() as db:
             return profile.lists(db,scope)
 
-    def edit(self,scope,action,body,*,epoch):
+    def edit(self,scope,action,body,*,epoch,request=None):
         with self.db(True) as db:
             self.check(db,epoch)
             if self.get(db,"binding").get("scope","")!=scope:
                 raise BindingChanged()
             if not scope and self.get(db,"accounts"):
                 raise ValueError("请先扫码绑定微信，再管理该账号的资料。")
+            if request is not None and not db.execute(
+                    "SELECT 1 FROM messages WHERE id=? AND state='working' AND scope=?",(request,scope)).fetchone():
+                raise ValueError("请求已取消。")
             if action=="delete":
                 db.execute("DELETE FROM settings WHERE k IN (SELECT 'ctx/'||mid FROM messages WHERE id=? AND scope=?)",
                            (body["id"],scope))
                 if not db.execute("DELETE FROM messages WHERE id=? AND scope=?",(body["id"],scope)).rowcount:
                     raise ValueError("这条记录不存在。")
                 return "已删除。"
-            return profile.edit(db,scope,action,body)
+            result=profile.edit(db,scope,action,body)
+            if request is not None:
+                db.execute("UPDATE messages SET kind='applied' WHERE id=? AND scope=?",(request,scope))
+            return result
 
     def usage(self,scope,model,inp,out):
         with self.db(True) as db:
             db.execute("""INSERT INTO usage VALUES (?,?,1,?,?) ON CONFLICT(scope,model) DO UPDATE SET
                           calls=calls+1,input=input+excluded.input,output=output+excluded.output""",
                        (scope,model,inp,out))
+            db.execute("""INSERT INTO monthly VALUES(?,?,?) ON CONFLICT(scope,month)
+                       DO UPDATE SET tokens=tokens+excluded.tokens""",
+                       (scope,time.strftime("%Y-%m"),max(0,inp)+max(0,out)))
 
-    def add(self,db,scope,persona,role,text,files,mid=None,state="done"):
-        rid=db.execute("INSERT INTO messages(scope,persona,role,text,created,mid,state) VALUES(?,?,?,?,?,?,?)",
-                       (scope,persona,role,text,time.time(),mid,state)).lastrowid
+    def month_tokens(self,scope):
+        with self.db() as db:
+            row=db.execute("SELECT tokens FROM monthly WHERE scope=? AND month=?",
+                           (scope,time.strftime("%Y-%m"))).fetchone()
+            return row[0] if row else 0
+
+    def jobs(self,scope):
+        with self.db() as db:
+            rows=db.execute("""SELECT id,role,substr(text,1,500) AS text,state,created,kind,persona
+                FROM messages WHERE scope=? ORDER BY id DESC LIMIT 30""",(scope,)).fetchall()
+            items=[]
+            for row in rows:
+                files=[dict(f) for f in db.execute(
+                    "SELECT id,name FROM files WHERE msg=? AND scope=? ORDER BY id",(row["id"],scope))]
+                item=dict(row)
+                item.pop("persona")
+                items.append(dict(item,files=files,
+                    cancellable=row["role"]=="user" and row["kind"] not in ("control","applied")
+                                and row["state"] in ("queued","working"),
+                    claimable=row["role"]=="assistant" and row["persona"]>=0
+                              and row["state"] in ("unknown","interrupted") and row["kind"]!="control"))
+            return {"items":items}
+
+    def add(self,db,scope,persona,role,text,files,mid=None,state="done",*,parent=None,kind=""):
+        rid=db.execute("INSERT INTO messages(scope,persona,role,text,created,mid,state,parent,kind) VALUES(?,?,?,?,?,?,?,?,?)",
+                       (scope,persona,role,text,time.time(),mid,state,parent,kind)).lastrowid
         for name,data in files:
             name=re.sub(r'[\x00-\x1f<>:"/\\|?*]',"_",name)[:180] or "附件"
             db.execute("INSERT INTO files(scope,msg,name,content) VALUES(?,?,?,?)",(scope,rid,name,protect(data)))

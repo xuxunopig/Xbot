@@ -10,6 +10,7 @@
 !/native/Frames.cs
 !/packaging/
 !/packaging/build.py
+!/packaging/maintenance.py
 !/packaging/setup.nsi
 !/packaging/frames.ps1
 !/web/

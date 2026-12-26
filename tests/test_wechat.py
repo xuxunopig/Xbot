@@ -145,6 +145,13 @@ class WeChatTest(TestCase):
         self.assertFalse(files)
         self.assertEqual(self.saved, [{**binding(), "cursor": "cursor"}])
 
+    def test_server_id_quote_is_kept_without_embedded_payload(self):
+        part={"type":1,"text_item":{"text":"查看"},"ref_msg":{"svr_id":"888"}}
+        msg=dict(from_user_id="test-owner",message_type=1,context_token="reply",item_list=[part])
+        self.ch._ingest(ILink(None,binding()),self.run,[msg],deque())
+        self.assertEqual(self.inbox[0][-1],["888"])
+        self.assertEqual(self.inbox[0][1],"查看")
+
     def test_no_cursor_on_failed_write(self):
         api = ILink(None, self.ch._binding)
         self.ch._receive = Mock(side_effect=OSError)

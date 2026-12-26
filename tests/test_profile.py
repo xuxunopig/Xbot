@@ -65,6 +65,20 @@ class ProfileTests(unittest.TestCase):
         self.change("drop-role", id=ident)
         self.assertTrue(self.entries("roles")[0]["active"])
 
+    def test_dedicated_memory_requires_scoped_role(self):
+        self.change("role",name="小雨",description="朋友",nickname="学长",memory="一起读书")
+        role=self.entries("roles")[1]
+        self.change("memory",text="共读一本书",role_id=role["id"])
+        with self.assertRaises(ValueError):
+            profile.edit(self.db,"second","memory",{"text":"新偏好","role_id":role["id"]})
+        with self.assertRaises(ValueError):
+            self.change("drop-role",id=role["id"])
+        self.change("role",id=role["id"],name="小雨",description="书友")
+        self.assertEqual(self.entries("roles")[1]["nickname"],"学长")
+        self.change("memory",id=1,text="一起读书",role_id=0)
+        self.change("drop-role",id=role["id"])
+        self.assertEqual(self.entries("memory")[0]["role_id"],0)
+
     def test_markdown_safe_subset(self):
         content = "---\nname: 读书伙伴\ndescription: 每天一个故事\n---\n读完后提问\n~~~\nomit me\n~~~"
         self.change("import", name="SKILL.md", data=encoded(content.encode()))
@@ -182,6 +196,10 @@ class ProfileTests(unittest.TestCase):
             ("monthly", "2032-03-31", "2032-04-30"),
             ("weekly", "2032-02-26", "2032-03-04"),
             ("weekdays", "2032-01-02", "2032-01-05"),
+            ("weekends", "2032-01-03", "2032-01-04"),
+            ("weekends", "2032-01-04", "2032-01-10"),
+            ("yearly", "2032-02-29", "2036-02-29"),
+            ("yearly", "2032-05-29", "2033-05-29"),
         ]:
             with self.subTest(day=day):
                 ident = self.add_task(day + "T10:00", cadence)
@@ -193,6 +211,30 @@ class ProfileTests(unittest.TestCase):
                     profile.claim(self.db, "first", datetime(2032, 2, 29, 10))
                     self.assertEqual(self.entries("tasks")[0]["when"], "2032-03-31T10:00")
                 self.change("cancel", id=ident)
+
+    def test_fixed_local_reminders(self):
+        for line, date, cadence, body in [
+            ("明晚八点半提醒我读书", "2032-01-02T20:30", "once", "读书"),
+            ("请在后天凌晨十二点提醒我关灯", "2032-01-03T00:00", "once", "关灯"),
+            ("半小时后提醒我喝水", "2032-01-01T09:30", "once", "喝水"),
+            ("十五分钟之后提醒我喝水。", "2032-01-01T09:15", "once", "喝水"),
+            ("每个工作日九点零五分提醒我打卡", "2032-01-01T09:05", "weekdays", "打卡"),
+            ("每天早上8:10给我发早安", "2032-01-02T08:10", "daily", "早安"),
+            ("每周一上午十点提醒我开会", "2032-01-05T10:00", "weekly", "开会"),
+            ("每个周末11：00提醒我打球", "2032-01-03T11:00", "weekends", "打球"),
+            ("每月31日下午3点提醒我还款", "2032-01-31T15:00", "monthly", "还款"),
+            ("每年二月二十九号中午一点提醒我聚会", "2032-02-29T13:00", "yearly", "聚会"),
+        ]:
+            with self.subTest(line=line):
+                fixed=profile.local_fixed(line,Clock.now())
+                self.change("task", **fixed)
+                saved=self.entries("tasks")[0]
+                self.assertEqual((saved["when"],saved["repeat"],saved["text"]),(date,cadence,body))
+                self.change("cancel",id=saved["id"])
+        for text in ("别每天九点提醒我喝水","如果我说每天九点提醒我喝水","半分钟后提醒我喝水",
+                     "每天9点给我发天气","明天9点提醒我查一下新闻","今晚25点提醒我喝水",
+                     "明天八点提醒我喝水吗？","每月0号9点提醒我喝水","明早8点提醒我喝水，然后搜索资料"):
+            self.assertIsNone(profile.local_fixed(text,Clock.now()), text)
 
 
 if __name__ == "__main__":

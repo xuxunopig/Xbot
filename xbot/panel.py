@@ -9,7 +9,8 @@ import threading
 import time
 from urllib.parse import parse_qs,quote,urlsplit
 
-from . import VERSION, ai
+from . import VERSION, configuration
+from .accounts import snapshot
 from .engine import guide, spawn
 from .store import BindingChanged
 
@@ -22,7 +23,8 @@ class Panel(ThreadingHTTPServer):
     daemon_threads=True
     allow_reuse_address=False
 
-    def __init__(self,engine):
+    def __init__(self,engine,accounts=None):
+        self.accounts=accounts
         self.engine=engine
         self.session=secrets.token_urlsafe(32)
         self.launcher=secrets.token_urlsafe(32)
@@ -51,8 +53,8 @@ class Panel(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         pass
 
-    def state(self):
-        engine=self.engine
+    def state(self,slot='1'):
+        engine=self.accounts.get(slot) if self.accounts else self.engine
         scope,epoch=engine.store.identity()
         settings=engine.store.config("api")
         with engine.store.db() as db:
@@ -62,31 +64,30 @@ class Panel(ThreadingHTTPServer):
         connection=engine.channel.state()
         with engine.store.db() as db:
             engine.store.check(db,epoch)
-        return dict(version=VERSION,epoch=epoch,configured=bool(settings),wechat=connection,
+            config=configuration.summary(engine.store,db)
+            detail=[dict(r) for r in db.execute("SELECT model,calls,input,output FROM usage WHERE scope=? ORDER BY calls DESC",(scope,))]
+            saved=bool(db.execute("SELECT 1 FROM settings WHERE k=?",("backup/"+scope,)).fetchone())
+        choices=self.accounts.choices() if self.accounts else [dict(id="1",name="微信 1",connected=connection.get("status")=="connected")]
+        return dict(version=VERSION,epoch=epoch,wechat=connection,account=slot,accounts=choices,
+                    usage_detail=detail,month_tokens=engine.store.month_tokens(scope),has_backup=saved,
                     count=total,active=active,usage=dict(zip(("calls","input","output"),[v or 0 for v in usage])),
-                    notice=engine.notice,help=guide(settings),**{k:settings.get(k,"") for k in ("model","image_model","speech_model")})
+                    notice=engine.notice,help=guide(settings),**config)
 
-    def post(self,scope,action,body,epoch):
-        engine=self.engine
+    def post(self,scope,action,body,epoch,slot="1"):
+        engine=self.accounts.get(slot) if self.accounts else self.engine
         store=engine.store
         def check():
             with store.db() as db:
                 store.check(db,epoch)
         if action in ("test","settings","models"):
-            key=(body.get("key") or "").strip() or store.config("api").get("key","")
-            if not re.fullmatch(r"[!-~]{1,1024}",key):
-                raise ValueError("请填写有效的 API 密钥。")
-            if action=="models":
-                return {"models":ai.models(key)}
-            models={k:body.get(k,"").strip() for k in ("model","image_model","speech_model")}
-            if not models["model"] or any(m and not re.fullmatch(r"[-a-zA-Z0-9_:.+/]{1,160}",m) for m in models.values()):
-                raise ValueError("请检查模型名称。")
-            if action=="test":
-                return {"message":ai.test(key,models["model"])}
-            with store.db(True) as db:
-                store.check(db,epoch)
-                store.put(db,"api",dict(models,key=key))
-            return {"message":"已保存，下条消息使用新设置。"}
+            return configuration.configure(store,action,body,epoch)
+        if self.accounts and action in ("account-add","account-rename"):
+            return self.accounts.change(slot,epoch,body.get("name"),add=action=="account-add")
+        if action in ("backup","restore"):
+            return {"message":snapshot(store,scope,epoch,action=="restore")}
+        if action in ("claim","job-cancel"):
+            method=engine.claim_result if action=="claim" else engine.cancel
+            return {"message":method(scope,int(body["id"]),epoch)}
         if action=="quit":
             spawn(self.shutdown)
             return {"message":"正在退出。"}
@@ -121,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("Cross-Origin-Resource-Policy","same-origin")
         for k,v in (headers or {}).items():
             self.send_header(k,v)
@@ -148,9 +149,15 @@ class Handler(BaseHTTPRequestHandler):
             name,mime=STATIC[req.path]
             return self.respond((WEB/name).read_bytes(),200,mime)
         params=parse_qs(req.query,max_num_fields=4)
-        store=app.engine.store
+        slot=self.headers.get("X-Xbot-Account") or params.get("account",["1"])[0]
+        if (not app.accounts and slot!="1") or (params.get("account") and params["account"]!=[slot]):
+            raise BindingChanged()
+        store=app.accounts.get(slot).store if app.accounts else app.engine.store
         if self.command=="GET" and req.path=="/api/file":
             scope,epoch=store.identity()
+            requested=self.headers.get("X-Xbot-Epoch") or params.get("epoch",[""])[0]
+            if (app.accounts or requested) and requested!=epoch:
+                raise BindingChanged()
             name,raw=store.file(scope,int(params["id"][0]))
             with store.db() as db:
                 store.check(db,epoch)
@@ -160,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({"error":"请从管理中心执行操作。"},403)
         action=req.path[5:]
         if self.command=="GET" and action=="state":
-            return self.respond(app.state())
+            return self.respond(app.state(slot))
         if action=="open":
             if (self.command!="POST" or "Origin" in self.headers or
                     not secrets.compare_digest(self.headers.get("X-Xbot-Launch",""),app.launcher)):
@@ -176,9 +183,11 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(n))
             if not isinstance(data,dict):
                 raise TypeError()
-            return self.respond(app.post(scope,action,data,epoch))
+            return self.respond(app.post(scope,action,data,epoch,slot))
         if action=="messages":
             data=store.messages(scope,int(params.get("before",[0])[0]),params.get("q",[""])[0][:160])
+        elif action=="jobs":
+            data=store.jobs(scope)
         elif action in ("memory","roles","tasks"):
             data={"items":store.values(scope)[action]}
         else:

@@ -82,8 +82,8 @@ def _audio(data):
     return ".silk"
 
 
-def _contents(api, items):
-    """Include only embedded originals in replies, never a thumbnail or another chat's files."""
+def _contents(api, items, references=None):
+    """Use embedded originals or resolve server IDs against this account's local history."""
     text, quotes, files = [], [], []
     remaining = MAX_BYTES
 
@@ -125,10 +125,16 @@ def _contents(api, items):
                 continue
             read(part, text)
             if part.get("ref_msg") is not None:
-                ref = part["ref_msg"].get("message_item")
-                if not isinstance(ref, dict) or ref.get("type") not in (1, *MEDIA):
+                quote = part["ref_msg"]
+                ref = quote.get("message_item")
+                if isinstance(ref, dict) and ref.get("type") in (1, *MEDIA):
+                    read(ref, quotes)
+                elif references is not None and re.fullmatch(r"[1-9][0-9]{0,31}", str(quote.get("svr_id"))):
+                    references.append(str(quote["svr_id"]))
+                    if len(references) > 4:
+                        raise ProtocolError()
+                else:
                     raise ProtocolError()
-                read(ref, quotes)
     except (TypeError, AttributeError, ValueError, ProtocolError, httpx.HTTPError):
         return MISSING_FILE, []
     body = "\n".join(text)
@@ -373,14 +379,15 @@ class Channel:
             token = record.get("context_token")
             if not isinstance(token, str) or not token:
                 continue
-            text, files = _contents(api, record.get("item_list", []))
-            if not text and not files:
+            references = []
+            text, files = _contents(api, record.get("item_list", []), references)
+            if not text and not files and not references:
                 continue
             with self._gate:
                 if run.is_set():
                     return
                 self._receive(msg, text, files, scope + api.binding["epoch"] + ":" + token,
-                              record.get("create_time_ms"))
+                              record.get("create_time_ms"), *([references] if references else []))
                 recent.append(msg)
 
     def _session(self, context):
@@ -420,20 +427,22 @@ class Channel:
         binding, run, token = self._session(context)
         if any(not 0 < len(data) <= MAX_BYTES for _, data in files):
             raise Notice("单个文件不能超过 15 MiB，也不能为空。")
+        wire = None
         try:
             with httpx.Client(trust_env=False) as http:
                 api = ILink(http, binding)
                 for part in _chunks(text or ""):
                     if run.is_set():
                         raise Notice("微信连接已停止。")
-                    api.send_item(token, {"type": 1, "text_item": {"text": part}})
+                    wire = api.send_item(token, {"type": 1, "text_item": {"text": part}})
                 for name, data in files:
                     if run.is_set():
                         raise Notice("微信连接已停止。")
                     item = api.upload(name, data)
                     if run.is_set():
                         raise Notice("微信连接已停止。")
-                    api.send_item(token, item)
+                    wire = api.send_item(token, item)
+                return wire
         except (httpx.HTTPError, ProtocolError):
             # A timeout after sending the request does not prove non-delivery.
             raise Notice("微信未确认完整发送，请查看聊天记录后再决定是否重发。") from None

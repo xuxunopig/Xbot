@@ -39,7 +39,7 @@ def main():
     # Avoid loading optional native plugins from a caller's development tools.
     system = Path(os.environ["SystemRoot"])
     os.environ["PATH"]=os.pathsep.join(map(str,(BASE/"runtime",system/"System32",system)))
-    from .store import Store,protect
+    from .store import protect
     quiet="--quiet" in sys.argv
     stop="--stop" in sys.argv
     if stop and not DATA.exists():
@@ -87,12 +87,12 @@ def main():
         info.unlink(missing_ok=True)
         if stop:
             return
-        from .engine import Engine
+        from .accounts import Accounts
         from .panel import Panel
-        engine=Engine(Store(DATA/"xbot.sqlite3"))
-        with Panel(engine) as app:
+        accounts=Accounts(DATA)
+        with Panel(accounts.primary,accounts) as app:
             try:
-                engine.start()
+                accounts.start()
                 pending=DATA/"session.new"
                 pending.write_bytes(protect(json.dumps(dict(origin=app.origin,launcher=app.launcher,
                     cookie=f"xbot{app.server_port}={app.session}")).encode()))
@@ -101,7 +101,7 @@ def main():
                     os.startfile(app.url)
                 app.serve_forever(poll_interval=0.2)
             finally:
-                engine.close()
+                accounts.close()
                 info.unlink(missing_ok=True)
 
 

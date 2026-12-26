@@ -12,7 +12,7 @@ import httpx
 API = "https://ilinkai.weixin.qq.com"
 CDN = "https://novac2c.cdn.weixin.qq.com/c2c"
 MAX_BYTES = 15 * 1024 * 1024
-VERSION = "3.0.0/Xbot-1.0.0"
+VERSION = "3.0.0/Xbot-1.0.1"
 
 
 class ProtocolError(Exception):
@@ -129,7 +129,7 @@ class ILink:
             headers["X-WECHAT-UIN"] = base64.b64encode(random_id).decode()
             if self.binding:
                 headers["Authorization"] = "Bearer " + self.binding["token"]
-                body = {**body, "base_info": {"channel_version": VERSION, "bot_agent": "Xbot/1.0.0"}}
+                body = {**body, "base_info": {"channel_version": VERSION, "bot_agent": "Xbot/1.0.1"}}
         origin = endpoint(base, api=True) if base and not self.binding else self.base
         method = "POST" if body is not None else "GET"
         with self.http.stream(method, origin + "/ilink/bot/" + action, json=body,
@@ -158,6 +158,7 @@ class ILink:
         }}, timeout=httpx.Timeout(30, connect=7, write=8))
         if not any(field in result for field in ("ret", "errcode", "message_id")):
             raise ProtocolError()
+        return result.get("message_id")
 
     def upload(self, name, data):
         if not 0 < len(data) <= MAX_BYTES:

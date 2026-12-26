@@ -277,7 +277,11 @@ class EngineTests(unittest.TestCase):
         self.assertNotEqual(self.http("/api/delete", {"id": msg["id"]})[0], 200)
         self.incoming("之前的消息", scope=self.first)
         self.assertIsNone(self.engine.claim())
+        self.assertFalse(self.store.config("api"))
+        self.configure()
+        self.model.reset_mock()
         self.turn("新账号")
+        self.model.assert_called_once()
         call = self.model.call_args.kwargs
         self.assertEqual(call["history"], [])
         self.assertEqual(call["previous"], [])
@@ -436,6 +440,43 @@ class EngineTests(unittest.TestCase):
         self.engine.fire(delayed)
         self.assertEqual(len(self.channel.sent), before)
 
+    def test_fixed_reminders_and_management_without_api(self):
+        self.assertIn("09:00", self.turn("每天九点提醒我喝水"))
+        self.assertIn("喝水", self.turn("查看我的提醒"))
+        self.assertIn("暂停", self.turn("暂停提醒1"))
+        self.assertIn("启用", self.turn("恢复定时任务 1"))
+        self.assertIn("删除", self.turn("取消提醒1"))
+        self.assertEqual(self.api("tasks")["items"],[])
+        self.model.assert_not_called()
+        self.configure()
+        self.turn("每天九点提醒我喝水",[("memo.txt", b"doc")])
+        self.assertIsNone(self.model.call_args.kwargs["controls"])
+        self.turn(wechat.VOICE+"每天九点提醒我喝水")
+        self.assertIsNone(self.model.call_args.kwargs["controls"])
+        self.turn("每天九点给我发天气")
+        self.assertIsNotNone(self.model.call_args.kwargs["controls"])
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.api("tasks")["items"],[])
+
+    def test_retry_and_cancellation_do_not_cross_accounts(self):
+        self.incoming("第一条")
+        first=self.engine.claim()
+        self.channel.save({"scope":self.second,"owner":"test-"+self.second})
+        self.scope=self.second
+        self.incoming("第二条")
+        second=self.engine.claim()
+        with self.assertRaises(ValueError):
+            self.engine.cancel(self.scope,second["id"],first["epoch"])
+        with self.assertRaises(ValueError):
+            self.engine.cancel(self.first,second["id"],second["epoch"])
+        self.incoming("/重试 "+str(first["id"]))
+        self.engine.process(self.engine.claim())
+        self.assertIn("没有可以重试",self.channel.sent[-1][1])
+        self.assertIsNone(self.engine.claim())
+        self.assertEqual(self.store.jobs(self.first)["items"][0]["state"],"interrupted")
+        self.assertIn("取消",self.engine.cancel(self.scope,second["id"],second["epoch"]))
+        self.model.assert_not_called()
+
     def test_commands_need_direct_text(self):
         self.configure()
         self.model.side_effect = None
@@ -526,6 +567,137 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(self.channel.ended.wait(3))
         self.assertEqual(self.channel.sent, [])
         self.assertEqual(self.api("messages")["items"], [])
+
+    def test_budget_only_blocks_paid_work(self):
+        self.configure()
+        self.turn("你好")
+        self.assertEqual(self.store.month_tokens(self.scope),11)
+        with self.store.db(True) as db:
+            self.store.put(db,"budget",{"limit":11})
+        with self.assertRaisesRegex(ai.Problem,"上限"):
+            self.model.call_args.kwargs["usage"].check_budget()
+        self.assertIn("上限", self.turn("新问题"))
+        self.assertIn("/补领", self.turn("/帮助"))
+        self.assertIn("目前没有记录", self.turn("/提醒"))
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.store.month_tokens(self.second),0)
+
+    def test_restart_retries_generation_only_after_explicit_command(self):
+        self.configure()
+        self.incoming("生成资料")
+        interrupted=self.engine.claim()
+        reopened=Engine(Store(self.path),channel=LocalChannel)
+        self.addCleanup(reopened.close)
+        self.assertIsNone(reopened.claim())
+        self.incoming("/重试 "+str(interrupted["id"]))
+        reopened.process(reopened.claim())
+        self.model.assert_not_called()
+        reopened.process(reopened.claim())
+        self.model.assert_called_once()
+        self.assertEqual(self.model.call_args.kwargs["text"],"生成资料")
+        self.assertIsNone(reopened.claim())
+
+    def test_retry_preserves_quoted_content_and_command_boundary(self):
+        self.configure()
+        ctx=self.scope+":"+self.store.config("epoch")+":session"
+        self.channel.receive(self.scope+":message_id:104","被引用的文字",[],ctx)
+        self.engine.process(self.engine.claim())
+        self.channel.receive(self.scope+":message_id:105","/取消",[],ctx,None,["104"])
+        self.engine.claim()
+        reopened=Engine(Store(self.path),channel=LocalChannel)
+        self.addCleanup(reopened.close)
+        self.incoming("/重试")
+        reopened.process(reopened.claim())
+        reopened.process(reopened.claim())
+        self.assertEqual(self.model.call_count,2)
+        self.assertIn("被引用的文字",self.model.call_args.kwargs["text"])
+        self.assertIsNone(self.model.call_args.kwargs["controls"])
+
+    def test_partial_delivery_recovered_only_by_owner_request(self):
+        self.configure()
+        self.model.side_effect = None
+        self.model.return_value = ("说明",[("a.txt",b"first"),("b.txt",b"second")])
+        send = self.channel.send
+        def partial(ctx,text,files):
+            if files and files[0][0] == "b.txt":
+                raise TimeoutError
+            send(ctx,text,files)
+            return len(self.channel.sent)
+        with patch.object(self.channel,"send",side_effect=partial):
+            self.incoming("生成两份文件")
+            self.engine.process(self.engine.claim())
+        result = self.store.jobs(self.scope)["items"][0]
+        self.assertTrue(result["claimable"])
+        self.assertEqual(len(self.channel.sent),2)
+        self.assertFalse(self.engine.claim())
+        with self.assertRaises(ValueError):
+            self.engine.claim_result(self.second,result["id"],self.store.config("epoch"))
+        self.incoming("/补领")
+        self.engine.process(self.engine.claim())
+        self.assertEqual([msg[2] for msg in self.channel.sent],[[],[("a.txt",b"first")],[("b.txt",b"second")]])
+        with self.assertRaises(ValueError):
+            self.engine.claim_result(self.scope,result["id"],self.store.config("epoch"))
+        self.assertEqual(self.model.call_count,1)
+
+    def test_quote_server_id_and_memory_do_not_cross_roles(self):
+        self.configure()
+        self.api("role",{"name":"搭子","description":"健谈","memory":"只喜欢绿茶","nickname":"同学"})
+        role=self.api("roles")["items"][1]
+        self.api("memory",{"text":"不喜欢西瓜","role_id":role["id"]})
+        self.turn("你好")
+        self.assertEqual(self.model.call_args.kwargs["memory"],"")
+        self.api("switch",{"id":role["id"]})
+        epoch=self.store.config("epoch")
+        ctx=self.scope+":"+epoch+":session"
+        self.channel.receive(self.scope+":message_id:111","原文",[("abc.txt",b"sample")],ctx)
+        self.engine.process(self.engine.claim())
+        self.assertIn("不喜欢西瓜",self.model.call_args.kwargs["memory"])
+        self.assertIn("只喜欢绿茶",self.model.call_args.kwargs["persona"])
+        self.channel.receive(self.scope+":message_id:222","解释",[],ctx,None,["111"])
+        self.engine.process(self.engine.claim())
+        call=self.model.call_args.kwargs
+        self.assertIn("原文",call["text"])
+        self.assertEqual(call["files"],[("abc.txt",b"sample")])
+        self.assertIsNone(call["controls"])
+        self.api("switch",{"id":0})
+        self.channel.receive(self.scope+":message_id:333","解释",[],ctx,None,["111"])
+        self.engine.process(self.engine.claim())
+        self.assertIn("不可用",self.channel.sent[-1][1])
+
+    def test_tool_work_does_not_block_followup_and_can_be_cancelled(self):
+        self.configure()
+        ready,release,answered,ended=(threading.Event() for _ in range(4))
+        def work(**kw):
+            if kw["text"]=="长任务":
+                self.assertTrue(kw["before_tool"]("compute"))
+                ready.set()
+                release.wait(6)
+                if kw["cancelled"]():
+                    ended.set()
+                return "不应回传",[]
+            answered.set()
+            return "简答",[]
+        self.model.side_effect=work
+        worker=threading.Thread(target=self.engine.chat_loop,daemon=True)
+        worker.start()
+        try:
+            self.incoming("长任务")
+            self.assertTrue(ready.wait(3))
+            job=self.store.jobs(self.scope)["items"][0]
+            self.assertTrue(job["cancellable"])
+            self.incoming("短问题")
+            self.assertTrue(answered.wait(3))
+            self.engine.cancel(self.scope,job["id"],self.store.config("epoch"))
+            release.set()
+            self.assertTrue(ended.wait(3))
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline and not self.channel.sent:
+                time.sleep(0.02)
+            self.assertEqual([r[1] for r in self.channel.sent],["简答"])
+        finally:
+            release.set()
+            self.engine.close()
+            worker.join(3)
 
 
 if __name__ == "__main__":

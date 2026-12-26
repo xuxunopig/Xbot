@@ -48,6 +48,7 @@
   <main>
     <header class="top">
       <h1 id="title">运行总览</h1>
+      <select id="account" aria-label="切换或管理微信账号" title="切换或管理微信账号" hidden></select>
       <span class="service" id="service" role="status">正在连接本机</span>
       <button id="theme" class="icon" title="切换主题" aria-label="切换主题"><svg><use href="#i-mode"/></svg></button>
     </header>
@@ -81,7 +82,7 @@
             <img id="qr" width="245" height="245" hidden alt="请使用手机微信扫码绑定">
             <div id="wx-status" class="status" role="status"></div>
             <p id="wx-info"></p>
-            <p id="wx-permission" class="fine">仅限本人扫码。绑定的微信账号可使用本机 API 额度。首个绑定的账号会接收预先添加的角色、记忆和提醒。</p>
+            <p id="wx-permission" class="fine">仅限本人扫码。首次绑定会接收预先配置的模型、角色、记忆和提醒。</p>
             <form id="pin-form" hidden>
               <label for="pin">微信验证码</label>
               <input id="pin" placeholder="输入验证码" inputmode="numeric" pattern="[0-9]{4,8}" title="请输入手机上显示的 4 至 8 位数字" autocomplete="off" maxlength="8" required>
@@ -103,8 +104,20 @@
               <div>API 请求<strong id="calls"></strong></div>
               <div>输入 Token<strong id="input"></strong></div>
               <div>输出 Token<strong id="output"></strong></div>
+              <div>本月 Token<strong id="month-tokens"></strong></div>
             </div>
-            <a class="accent" href="#messages">查看聊天记录 →</a>
+            <p class="fine" id="budget-note" hidden></p>
+            <progress id="quota" aria-label="本月 Token 额度使用情况" hidden></progress>
+            <div class="row">
+              <a class="accent" href="#messages">查看聊天记录 →</a>
+              <button id="show-usage" class="flat" aria-expanded="false" aria-controls="usage-breakdown">按模型查看</button>
+            </div>
+            <div id="usage-breakdown" hidden>
+              <table>
+                <thead><tr><th>模型</th><th>调用</th><th>输入</th><th>输出</th></tr></thead>
+                <tbody id="usage-rows"></tbody>
+              </table>
+            </div>
           </article>
           <article>
             <div class="row"><h2>当前模型</h2><a href="#settings" class="accent">修改设置</a></div>
@@ -112,13 +125,27 @@
           </article>
         </div>
       </div>
+      <article id="jobs-panel" class="fold" hidden>
+        <details id="jobs">
+          <summary>最近任务<span>查看记录与补领结果</span></summary>
+          <div id="job-result" class="feedback" role="status"></div>
+          <div id="job-list"></div>
+        </details>
+      </article>
     </section>
     <section id="settings" hidden>
+      <div id="settings-host">
       <article id="model-card">
         <h2><span class="step" id="step1">1</span>配置 AI 模型</h2>
         <form id="config" autocomplete="off">
           <fieldset id="fields">
-            <label for="key">OpenAI 密钥 <span>API Key</span></label>
+            <label for="provider">模型供应商</label>
+            <select id="provider" required></select>
+            <label id="endpoint" hidden>接口地址
+              <input type="url" id="base-url" placeholder="https://你的服务地址/v1" autocapitalize="none" spellcheck="false" autocomplete="off">
+            </label>
+            <p id="provider-hint" class="fine" hidden></p>
+            <label for="key" id="key-label">接口密钥 <span>API Key</span></label>
             <div class="inline">
               <input id="key" type="password" autocomplete="new-password" placeholder="粘贴你的 API Key" spellcheck="false">
               <button id="models" type="button">获取模型</button>
@@ -128,12 +155,22 @@
             <datalist id="chat-options"></datalist>
             <details id="extra">
               <summary>图像与语音模型 <span>可选</span></summary>
-              <label for="image-model">生图与修图</label>
-              <input id="image-model" list="image-options" placeholder="选择或填写图像模型" spellcheck="false">
+              <label id="image-field">生图模型<input id="image-model" list="image-options" placeholder="选择或填写图像模型" spellcheck="false"></label>
               <datalist id="image-options"></datalist>
-              <label for="speech-model">语音识别</label>
-              <input id="speech-model" list="speech-options" placeholder="选择或填写转写模型" spellcheck="false">
+              <label id="edit-field">修图模型<input id="edit-model" list="image-options" placeholder="选择或填写修图模型" spellcheck="false"></label>
+              <label id="speech-field">语音识别<input id="speech-model" list="speech-options" placeholder="选择或填写转写模型" spellcheck="false"></label>
               <datalist id="speech-options"></datalist>
+            </details>
+            <details id="advanced">
+              <summary>调用偏好与预算</summary>
+              <div class="inline">
+                <label id="reasoning-field">推理强度<select id="reasoning"></select></label>
+                <label id="speed-field">服务速度<select id="speed"></select></label>
+              </div>
+              <label>每月 Token 上限 <span>当前账号</span>
+                <input id="budget" type="number" min="0" max="1000000000000" step="1" placeholder="留空或填 0 表示不限">
+              </label>
+              <p class="fine">按已统计的输入和输出 Token 计算。费用以供应商账单为准。</p>
             </details>
             <div class="actions">
               <button id="save" class="primary">保存设置</button>
@@ -141,8 +178,20 @@
             </div>
           </fieldset>
           <div class="feedback" id="config-result" role="status"></div>
-          <p class="fine">密钥保存在本机。对话和附件会按需发送给 OpenAI，测试与调用可能产生费用。</p>
+          <p class="fine" id="api-note">密钥在本机加密保存。对话和附件会按需发送给所选供应商，测试与调用可能产生费用。</p>
         </form>
+      </article>
+      </div>
+      <article class="fold">
+        <details>
+          <summary>备份与恢复<span>当前账号</span></summary>
+          <p class="fine">在本机加密保留最近一次备份，包括模型设置、角色、记忆和定时提醒。恢复后提醒会暂停，需手动启用。微信绑定和聊天记录不受影响。</p>
+          <div class="actions">
+            <button id="backup">备份到本机</button>
+            <button id="restore" disabled>恢复上次备份</button>
+          </div>
+          <div class="feedback" role="status" id="backup-result"></div>
+        </details>
       </article>
     </section>
     <section id="messages" hidden>
@@ -170,10 +219,28 @@
     </section>
     <section id="help" hidden><article><h2>在微信里使用 Xbot</h2><div id="guide"></div></article></section>
   </main>
+  <dialog id="account-box" aria-labelledby="account-title">
+    <form id="account-form">
+      <h2 id="account-title">添加微信账号</h2>
+      <label>账号名称<input id="account-name" maxlength="24" placeholder="例如：工作微信" required autocomplete="off"></label>
+      <p id="account-tip" class="fine">账号之间的设置、聊天、记忆和附件相互独立。添加后请先配置模型，再扫码。</p>
+      <div class="feedback" role="status" id="account-result"></div>
+      <div class="actions end"><button id="account-cancel" type="button">取消</button><button id="account-save" class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="preview" aria-labelledby="preview-title">
+    <div class="row">
+      <h2 id="preview-title"></h2>
+      <button id="preview-close" type="button" class="flat icon" aria-label="关闭预览"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div id="preview-body"></div>
+    <div class="actions end"><a class="file" id="preview-download"><svg><use href="#i-down"/></svg>下载原件</a></div>
+  </dialog>
   <dialog id="editor" aria-labelledby="editor-title">
     <form id="editor-form">
       <div class="row"><h2 id="editor-title"></h2><button type="button" id="close" class="flat icon" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
       <label id="name-field">角色名称<input id="name" maxlength="48" autocomplete="off"></label>
+      <label id="scope-field">适用角色<select id="memory-scope"></select></label>
       <label id="mode-field">提醒方式
         <select id="mode">
           <option value="remind">发送固定文字</option>
@@ -183,14 +250,24 @@
       <p id="mode-note" class="fine"></p>
       <label for="content" id="content-label"></label>
       <textarea id="content" rows="5" required></textarea>
+      <details id="role-extra">
+        <summary>角色细节与专属记忆<span>可选</span></summary>
+        <label>如何称呼我<input id="nickname" maxlength="48" autocomplete="off"></label>
+        <label>性格<input id="personality" maxlength="500"></label>
+        <label>表达风格<input id="style" maxlength="500"></label>
+        <label>背景设定<textarea id="background" maxlength="2000" rows="3"></textarea></label>
+        <label>专属记忆<textarea id="role-memory" maxlength="1000" rows="3"></textarea></label>
+      </details>
       <div id="schedule" class="inline">
         <label>提醒时间（本机）<input type="datetime-local" id="when"></label>
         <label>重复<select id="repeat">
           <option value="once">仅一次</option>
           <option value="daily">每天</option>
           <option value="weekdays">周一至周五</option>
+          <option value="weekends">周六和周日</option>
           <option value="weekly">每周</option>
           <option value="monthly">每月</option>
+          <option value="yearly">每年</option>
         </select></label>
       </div>
       <div class="feedback" id="editor-result" role="status"></div>
