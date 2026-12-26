@@ -6,7 +6,7 @@ const tabs = byHash.map(link => link.hash.slice(1));
 const libraries = {
   memory: ["记忆", "所有角色共用这些记忆。可记录你的称呼、偏好或常用要求。", 1000],
   roles: ["角色", "AI 虚拟角色各自保留上下文。可导入 SKILL.md、Markdown 文件和 JSON、PNG 角色卡。", 12000],
-  tasks: ["提醒", "按本机时间执行。请保持 Xbot 运行，微信允许发送的时段过期后可能无法推送。", 1500]
+  tasks: ["提醒", "按本机时间执行，请保持 Xbot 运行。微信只允许在你发消息后 24 小时内回复，超时请再发一条消息。", 1500]
 };
 const labels = {
   offline: "微信未连接", connecting: "正在连接微信", connected: "微信已连接",

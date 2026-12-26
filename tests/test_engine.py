@@ -12,6 +12,7 @@ import secrets
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -126,7 +127,7 @@ class EngineTests(unittest.TestCase):
         account = scope or self.scope
         mid = account + ":" + str(seq or self.serial)
         epoch = self.store.config("binding").get("epoch", "")
-        self.channel.receive(mid, text, list(files), account + ":" + epoch + ":local-session")
+        self.channel.receive(mid, text, list(files), account + ":" + epoch + ":local-session", int(time.time()*1000))
 
     def turn(self, text, files=()):
         self.incoming(text, files)
@@ -347,6 +348,55 @@ class EngineTests(unittest.TestCase):
         self.model.assert_called_once()
         self.assertEqual(self.channel.sent[-1][1], "完成")
         self.assertFalse(self.api("state")["notice"])
+
+    def test_reply_window_uses_message_time_and_never_catches_up(self):
+        self.configure()
+        def due(mode):
+            now = datetime.now()
+            self.api("task", {"text": "定时内容", "mode": mode, "repeat": "once",
+                              "when": (now + timedelta(hours=1)).isoformat(timespec="minutes")})
+            with self.store.db(True) as db:
+                db.execute('UPDATE tasks SET "when"=? WHERE scope=? AND active=1',
+                           (now.isoformat(timespec="minutes"), self.scope))
+                return profile.claim(db, self.scope, now)
+
+        prefix = self.scope + ":" + self.store.config("epoch") + ":"
+        now = int(time.time()*1000)
+        self.channel.receive(self.scope + ":old", "延迟消息", [], prefix + "old", now - 86400000)
+        self.assertIsNone(self.engine.claim())
+        self.assertEqual(self.api("messages")["items"][-1]["state"], "interrupted")
+        self.channel.receive(self.scope + ":untimed", "/帮助", [], prefix + "untimed")
+        self.engine.process(self.engine.claim())
+        self.assertEqual(len(self.channel.sent), 1)
+        self.assertFalse(self.store.config("reply"))
+        for record in ({"token": prefix + "legacy"}, {"token": prefix + "old", "at": now/1000-86400}):
+            with self.store.db(True) as db:
+                self.store.put(db, "reply", record)
+            self.engine.fire(due("run"))
+            self.engine.fire(due("remind"))
+        self.model.assert_not_called()
+        self.assertEqual(len(self.channel.sent), 1)
+        self.assertIn("24 小时", self.api("state")["notice"])
+        self.channel.receive(self.scope + ":fresh", "/帮助", [], prefix + "current", str(now-1000))
+        self.channel.receive(self.scope + ":older", "/帮助", [], prefix + "earlier", now-60000)
+        self.assertEqual(self.store.config("reply"), {"token": prefix+"current", "at": (now-1000)/1000})
+        self.assertFalse(self.api("state")["notice"])
+        with self.store.db(True) as db:
+            self.assertIsNone(profile.claim(db, self.scope, datetime.now()))
+        self.engine.fire(due("remind"))
+        self.assertEqual(self.channel.sent[-1][:2], (prefix+"current", "定时内容"))
+        self.model.assert_not_called()
+
+        def expires_before_send(**kw):
+            with self.store.db(True) as db:
+                self.store.put(db, "reply", {"token": prefix+"current", "at": now/1000-86400})
+            return "过期结果", []
+
+        self.model.side_effect = expires_before_send
+        self.engine.fire(due("run"))
+        self.model.assert_called_once()
+        self.assertEqual(len(self.channel.sent), 2)
+        self.assertEqual(self.api("messages")["items"][-1]["state"], "interrupted")
 
     def test_cancel_expire_and_zero_cost_reminders(self):
         self.configure()

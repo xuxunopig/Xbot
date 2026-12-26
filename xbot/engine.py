@@ -5,7 +5,13 @@ import time
 from . import ai, profile, video, wechat
 
 
-NO_SESSION = "微信会话不可用，定时查询已跳过，未调用模型。请确认连接后给 Xbot 发一条消息。"
+NO_SESSION = "微信会话不可用，定时查询已跳过，未调用模型。请确认连接并在查询前 24 小时内给 Xbot 发一条消息。"
+NO_WINDOW = "定时消息未发送。请确认微信已连接，并在发送前 24 小时内给 Xbot 发一条消息。"
+REPLY_WINDOW = 24 * 3600
+
+
+def recent(at, now):
+    return type(at) in (int,float) and 0 <= now-at < REPLY_WINDOW
 
 
 def spawn(fn,*args):
@@ -42,6 +48,7 @@ class Engine:
         self._notice=""
         self._delivery_epoch=None
         self._skipped_epoch=None
+        self._skip_message=""
         self.stop=threading.Event()
         self.pending=threading.Event()
         self.channel=channel(lambda:store.config("binding"),store.bind,self.receive)
@@ -54,7 +61,7 @@ class Engine:
             if self._delivery_epoch==epoch:
                 messages.append("微信未确认发送。请查看记录，必要时主动发消息恢复会话。")
             if self._skipped_epoch==epoch:
-                messages.append(NO_SESSION)
+                messages.append(self._skip_message)
         return " ".join(messages).strip()
 
     def start(self):
@@ -67,7 +74,7 @@ class Engine:
         self.pending.set()
         self.channel.stop()
 
-    def receive(self,mid,text,files,context):
+    def receive(self,mid,text,files,context,created_ms=None):
         with self.store.db(True) as db:
             binding=self.store.get(db,"binding")
             if not wechat.session_token(binding,context):
@@ -78,10 +85,24 @@ class Engine:
             if not db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)",(mid,time.time())).rowcount:
                 return
             db.execute("DELETE FROM seen WHERE arrival<?",(time.time()-30*86400,))
-            self.store.put(db,"reply",{"token":context})
-            self.store.add(db,scope,0,"user",text,files,mid,"queued")
-            self.store.put(db,"ctx/"+mid,{"token":context})
-            self._skipped_epoch=None
+            now=time.time()
+            if isinstance(created_ms,str) and created_ms.isascii() and created_ms.isdigit() and len(created_ms)<=15:
+                created_ms=int(created_ms)
+            # A queued delivery must not reset the 24-hour window to the poll time.
+            at=(min(now,created_ms/1000) if type(created_ms) in (int,float)
+                and 0<created_ms<=(now+300)*1000 else None)
+            expired=at is not None and not recent(at,now)
+            self.store.add(db,scope,0,"user",text,files,mid,"interrupted" if expired else "queued")
+            if expired:
+                return
+            # Missing source timestamps allow an immediate answer only, never a new scheduled window.
+            self.store.put(db,"ctx/"+mid,{"token":context,"at":at or now})
+            if at is not None:
+                old=self.store.get(db,"reply")
+                if (not isinstance(old,dict) or not wechat.session_token(binding,old.get("token"))
+                        or not recent(old.get("at"),now) or old["at"]<=at):
+                    self.store.put(db,"reply",{"token":context,"at":at})
+                self._skipped_epoch=None
         self.pending.set()
 
     def claim(self):
@@ -97,12 +118,13 @@ class Engine:
                 persona=role[0] if role else 0
                 db.execute("UPDATE messages SET state='working',persona=? WHERE id=?",(persona,row["id"]))
                 key="ctx/"+row["mid"]
-                ctx=store.get(db,key).get("token")
+                saved=store.get(db,key)
+                ctx=saved.get("token")
                 db.execute("DELETE FROM settings WHERE k=?",(key,))
-                if not wechat.session_token(binding,ctx):
+                if not wechat.session_token(binding,ctx) or not recent(saved.get("at"),time.time()):
                     db.execute("UPDATE messages SET state='interrupted' WHERE id=?",(row["id"],))
                     return
-                return dict(row,persona=persona,context=ctx,epoch=binding["epoch"])
+                return dict(row,persona=persona,context=ctx,epoch=binding["epoch"],at=saved["at"])
 
     def chat_loop(self):
         while not self.stop.is_set():
@@ -142,14 +164,17 @@ class Engine:
         with self.store.db(True) as db:
             if not db.execute("UPDATE messages SET state='done' WHERE id=? AND state='working'",(i,)).rowcount:
                 return
-        self.deliver(scope,item["persona"],ctx,*result)
+        self.deliver(scope,item["persona"],ctx,*result,at=item["at"])
 
-    def deliver(self,scope,persona,ctx,text,files):
+    def deliver(self,scope,persona,ctx,text,files,*,at):
         if self.stop.is_set():
             return
         with self.store.db(True) as db:
             binding=self.store.get(db,"binding")
             if binding.get("scope")!=scope or (ctx and not wechat.session_token(binding,ctx)):
+                return
+            if not recent(at,time.time()):
+                self.store.add(db,scope,persona,"assistant",text,files,state="interrupted")
                 return
             rid=self.store.add(db,scope,persona,"assistant",text,files,state="sending")
         try:
@@ -234,6 +259,27 @@ class Engine:
         with self.store.db() as db:
             return profile.current(db,item)
 
+    def scheduled_reply(self,item,*,before_model=False):
+        # Check both before billing and just before dispatch. A skipped occurrence
+        # was already reserved by profile.claim and is never replayed.
+        status=self.channel.state() if before_model else None
+        with self.store.db(True) as db:
+            binding=self.store.get(db,"binding")
+            if binding.get("scope")!=item["scope"] or not profile.current(db,item) or self.stop.is_set():
+                return
+            reply=self.store.get(db,"reply")
+            now=time.time()
+            if (not isinstance(reply,dict) or not wechat.session_token(binding,reply.get("token"))
+                    or not recent(reply.get("at"),now) or binding.get("resume",0)>now
+                    or (before_model and (not status.get("bound") or status.get("status")!="connected"))):
+                note=NO_SESSION if before_model else NO_WINDOW
+                stamp=item["when"].replace("T"," ")
+                self.store.add(db,item["scope"],-1,"assistant",stamp+" · "+note,[],state="interrupted")
+                self._skip_message=note
+                self._skipped_epoch=binding["epoch"]
+                return
+            return reply
+
     def fire(self,item):
         if not self.valid(item):
             return
@@ -241,22 +287,9 @@ class Engine:
         text=item["text"]
         files=[]
         if item["mode"]=="run":
-            # Check locally known eligibility before spending on a scheduled request.
-            # Only WeChat can confirm final acceptance. Do not send a probe.
-            status=self.channel.state()
-            with self.store.db(True) as db:
-                binding=self.store.get(db,"binding")
-                if binding.get("scope")!=scope or not profile.current(db,item) or self.stop.is_set():
-                    return
-                reply=self.store.get(db,"reply")
-                ctx=reply.get("token") if isinstance(reply,dict) else None
-                if (not wechat.session_token(binding,ctx) or binding.get("resume",0)>time.time()
-                        or not status.get("bound") or status.get("status")!="connected"):
-                    stamp=item["when"].replace("T"," ")
-                    self.store.add(db,scope,-1,"assistant",stamp+" · "+NO_SESSION,[],state="interrupted")
-                    self._skipped_epoch=binding["epoch"]
-                    return
-                settings=self.store.get(db,"api")
+            if not self.scheduled_reply(item,before_model=True):
+                return
+            settings=self.store.config("api")
             try:
                 if not settings:
                     raise ValueError()
@@ -265,10 +298,7 @@ class Engine:
             except Exception:
                 text="定时查询没能完成，请检查模型配置或稍后重试。"
         if self.valid(item):
-            with self.store.db() as db:
-                db.execute("BEGIN")
-                if not profile.current(db,item):
-                    return
-                ctx=self.store.get(db,"reply").get("token")
-            self.deliver(scope,-1,ctx,text,files)
+            reply=self.scheduled_reply(item)
+            if reply:
+                self.deliver(scope,-1,reply["token"],text,files,at=reply["at"])
 

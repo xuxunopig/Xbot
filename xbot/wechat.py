@@ -379,7 +379,8 @@ class Channel:
             with self._gate:
                 if run.is_set():
                     return
-                self._receive(msg, text, files, scope + api.binding["epoch"] + ":" + token)
+                self._receive(msg, text, files, scope + api.binding["epoch"] + ":" + token,
+                              record.get("create_time_ms"))
                 recent.append(msg)
 
     def _session(self, context):

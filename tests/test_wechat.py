@@ -120,6 +120,7 @@ class WeChatTest(TestCase):
         item = {"type": 1, "text_item": {"text": "问题"},
                 "ref_msg": {"message_item": {"type": 1, "text_item": {"text": "资料"}}}}
         msg = dict(from_user_id="test-owner", message_type=1, context_token="reply", message_id=21,
+                   create_time_ms=1700000000000,
                    item_list=[item, {"type": 3, "voice_item": {"text": "语音内容"}}])
         batch = [dict(msg, message_state=1, message_id=20), msg, msg, dict(msg, message_id=22, from_user_id="else"),
                  dict(msg, message_id=23, group_id="group"), dict(msg, message_id=24, message_type=2),
@@ -135,7 +136,8 @@ class WeChatTest(TestCase):
         api.call = reply
         self.ch._poll(api, self.run)
         self.assertEqual(len(self.inbox), 1)
-        mid, text, files, context = self.inbox[0]
+        mid, text, files, context, created = self.inbox[0]
+        self.assertEqual(created, 1700000000000)
         self.assertTrue(mid.startswith("a" * 32 + ":"))
         self.assertIn("问题\n" + VOICE + "语音内容", text)
         self.assertIn("资料", text)
