@@ -76,6 +76,23 @@ class ProfileTests(unittest.TestCase):
         self.change("import", name="notes.md", data=encoded("# 星星\n讲睡前故事".encode()))
         self.assertEqual(self.entries("roles")[2]["name"], "星星")
 
+    def test_markdown_multiline_frontmatter(self):
+        for n, marker in enumerate(("|", "|-", "|+", ">", ">-", ">+")):
+            with self.subTest(marker=marker):
+                data = (f"---\nname: 伙伴{n}\ndescription: {marker} # 角色介绍\n"
+                        "  喜欢看书\n  常问问题\n\n  兴趣：诗歌\n"
+                        "  <script>omit</script>\n"
+                        "tools:\n  - ignored\n---\n")
+                self.change("import", name="SKILL.md", data=encoded(data.replace("\n", "\r\n").encode()))
+                role = self.entries("roles")[-1]
+                separator = "\n" if marker[0] == "|" else " "
+                self.assertEqual(role["description"], f"喜欢看书{separator}常问问题\n\n兴趣：诗歌")
+        data = "---\ndescription: >-\n  读完后提问\nname: 书友\n---\n推荐好书"
+        self.change("import", name="role.md", data=encoded(data.encode()))
+        role = self.entries("roles")[-1]
+        self.assertEqual(role["name"], "书友")
+        self.assertEqual(role["description"], "读完后提问\n推荐好书")
+
     def test_png_json_safe_subset(self):
         for key in ("ccv3", "chara", "json"):
             raw = json.dumps({"data":{"name":key, "personality":"幽默", "first_mes":"你好",

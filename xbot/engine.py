@@ -1,9 +1,11 @@
 """Durable chat intake, separate reminder clock and scoped tool dispatch."""
 from datetime import datetime
-from pathlib import Path
 import threading
 import time
 from . import ai, profile, video, wechat
+
+
+NO_SESSION = "微信会话不可用，定时查询已跳过，未调用模型。请确认连接后给 Xbot 发一条消息。"
 
 
 def spawn(fn,*args):
@@ -37,10 +39,23 @@ def listing(items,group):
 class Engine:
     def __init__(self,store,channel=wechat.Channel):
         self.store=store
-        self.notice=""
+        self._notice=""
+        self._delivery_epoch=None
+        self._skipped_epoch=None
         self.stop=threading.Event()
         self.pending=threading.Event()
         self.channel=channel(lambda:store.config("binding"),store.bind,self.receive)
+
+    @property
+    def notice(self):
+        messages=[self._notice]
+        if self._delivery_epoch or self._skipped_epoch:
+            epoch=self.store.config("epoch")
+            if self._delivery_epoch==epoch:
+                messages.append("微信未确认发送。请查看记录，必要时主动发消息恢复会话。")
+            if self._skipped_epoch==epoch:
+                messages.append(NO_SESSION)
+        return " ".join(messages).strip()
 
     def start(self):
         self.channel.start()
@@ -66,6 +81,7 @@ class Engine:
             self.store.put(db,"reply",{"token":context})
             self.store.add(db,scope,0,"user",text,files,mid,"queued")
             self.store.put(db,"ctx/"+mid,{"token":context})
+            self._skipped_epoch=None
         self.pending.set()
 
     def claim(self):
@@ -96,7 +112,7 @@ class Engine:
                     self.process(item)
                     continue
             except Exception:
-                self.notice="消息处理异常，请检查存储空间和连接。"
+                self._notice="消息处理异常，请检查存储空间和连接。"
             self.pending.wait(2)
             self.pending.clear()
 
@@ -143,19 +159,22 @@ class Engine:
             state="accepted"
         except Exception:
             state="unknown"
-            self.notice="微信未确认发送。请查看记录，必要时主动发消息恢复会话。"
         with self.store.db(True) as db:
-            db.execute("UPDATE messages SET state=? WHERE id=? AND state='sending'",(state,rid))
+            if db.execute("UPDATE messages SET state=? WHERE id=? AND state='sending'",(state,rid)).rowcount:
+                self._delivery_epoch=binding["epoch"] if state=="unknown" else None
 
     def generate(self,item):
         store=self.store
         scope,persona,i,text=(item[k] for k in ("scope","persona","id","text"))
         settings=store.config("api")
         records=store.values(scope)
-        if text.strip()=="/帮助":
+        with store.db() as db:
+            inputs=db.execute("SELECT id FROM files WHERE msg=? AND scope=?",(i,scope)).fetchall()
+        direct=not inputs and wechat.VOICE not in text
+        if direct and text.strip()=="/帮助":
             return guide(settings),[]
         groups={"/角色":"roles","/记忆":"memory","/提醒":"tasks"}
-        if text.strip() in groups:
+        if direct and text.strip() in groups:
             return listing(records,groups[text.strip()]),[]
         if text=="[微信附件不可用，请重新发送原件。]":
             return "微信附件没能读取，请重新发送不超过 15 MiB 的原件。",[]
@@ -164,45 +183,34 @@ class Engine:
         role=next((r for r in records["roles"] if r["id"]==persona),records["roles"][0])
         profile_text=role["name"]+"\n"+role["description"] if persona else ""
         with store.db() as db:
+            # Chat is processed serially. Earlier replies can be stored after a follow-up
+            # was queued. Exclude future user turns, not already accepted replies.
             history=db.execute("""SELECT role,text AS content FROM messages
-               WHERE scope=? AND persona=? AND id<? AND state IN ('accepted','done') AND text!=''
+               WHERE scope=? AND persona=? AND text!=''
+                 AND ((id<? AND role='user' AND state='done') OR (role='assistant' AND state='accepted'))
                ORDER BY id DESC LIMIT 14""",(scope,persona,i)).fetchall()
-            inputs=db.execute("SELECT id FROM files WHERE msg=? AND scope=?",(i,scope)).fetchall()
             prior=db.execute("""SELECT f.id,f.name FROM files f JOIN messages m ON f.msg=m.id
-                WHERE f.scope=? AND m.persona=? AND m.id<? AND m.created>? AND m.state IN ('accepted','done')
+                WHERE f.scope=? AND m.scope=f.scope AND m.persona=?
+                 AND ((m.id<? AND m.role='user' AND m.state='done') OR (m.role='assistant' AND m.state='accepted'))
+                 AND m.created>?
                 ORDER BY f.id DESC LIMIT 8""",(scope,persona,i,time.time()-86400)).fetchall()
         previous=[dict(id=r[0],name=r[1],load=lambda fid=r[0]:store.file(scope,fid)[1]) for r in prior]
         controls=dict(records,now=datetime.now().isoformat(timespec="minutes"))
         controls["roles"]=[dict(id=r["id"],name=r["name"],active=r["active"]) for r in records["roles"]]
-        files=[]
-        silent=False
-        for ref in inputs:
-            name,raw=store.file(scope,ref[0])
-            ext=Path(name).suffix.lower()
-            if ext in {".mp4",".mov",".m4v"}:
-                hint,frames=video.extract(name,raw)
-                if not settings.get("speech_model"):
-                    frames=[pair for pair in frames if not pair[0].endswith(".m4a")]
-                    silent=True
-                text+="\n"+hint
-                files.extend(frames)
-            elif ext==".silk":
-                return "微信没有附带可读的转写。请改发文字，或发送 MP3、WAV 音频文件。",[]
-            else:
-                files.append((name,raw))
+        files=[store.file(scope,ref[0]) for ref in inputs]
         answer,outputs=ai.reply(**settings,text=text,history=[dict(r) for r in reversed(history)],
                                 memory="\n".join(m["text"] for m in records["memory"]),
                                 files=files,usage=lambda *args:store.usage(scope,*args),
-                                persona=profile_text,controls=controls,previous=previous)
+                                persona=profile_text,controls=controls if direct else None,previous=previous)
         if isinstance(answer,dict):
+            if not direct:
+                return "请直接发文字说明希望修改的内容。",[]
             action=answer["action"]
             if action.startswith("list_"):
                 return listing(records,action[5:]),[]
-            if action not in {"task","run_task","role","switch","drop-role","toggle","cancel","memory","forget"} or inputs:
+            if action not in {"task","run_task","role","switch","drop-role","toggle","cancel","memory","forget"}:
                 return "请直接发文字说明希望修改的内容。",[]
             return store.edit(scope,action,answer,epoch=item["epoch"]),[]
-        if silent:
-            answer="本次只分析了视频画面。\n"+answer
         return answer,outputs
 
     def clock(self):
@@ -216,7 +224,7 @@ class Engine:
                 if item:
                     spawn(self.fire,item)
             except Exception:
-                self.notice="定时任务未能读取，请检查本地存储。"
+                self._notice="定时任务未能读取，请检查本地存储。"
 
     def valid(self,item):
         if self.stop.is_set() or self.store.scope()!=item["scope"]:
@@ -233,7 +241,22 @@ class Engine:
         text=item["text"]
         files=[]
         if item["mode"]=="run":
-            settings=self.store.config("api")
+            # Check locally known eligibility before spending on a scheduled request.
+            # Only WeChat can confirm final acceptance. Do not send a probe.
+            status=self.channel.state()
+            with self.store.db(True) as db:
+                binding=self.store.get(db,"binding")
+                if binding.get("scope")!=scope or not profile.current(db,item) or self.stop.is_set():
+                    return
+                reply=self.store.get(db,"reply")
+                ctx=reply.get("token") if isinstance(reply,dict) else None
+                if (not wechat.session_token(binding,ctx) or binding.get("resume",0)>time.time()
+                        or not status.get("bound") or status.get("status")!="connected"):
+                    stamp=item["when"].replace("T"," ")
+                    self.store.add(db,scope,-1,"assistant",stamp+" · "+NO_SESSION,[],state="interrupted")
+                    self._skipped_epoch=binding["epoch"]
+                    return
+                settings=self.store.get(db,"api")
             try:
                 if not settings:
                     raise ValueError()

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from xbot import ai, profile
+from xbot import ai, profile, wechat
 from xbot.engine import Engine
 from xbot.panel import Panel
 from xbot.store import Store
@@ -139,7 +139,9 @@ class EngineTests(unittest.TestCase):
 
     def test_local_panel_and_encrypted_settings(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
-        self.assertEqual(self.http("/api/state", auth=False)[0], 403)
+        status, _, body = self.http("/api/state", auth=False)
+        self.assertEqual(status, 403)
+        self.assertIn("桌面", json.loads(body)["error"])
         self.assertEqual(self.http("/api/state", api_header=False)[0], 403)
         self.assertEqual(self.http("/api/state", origin="https://example.org")[0], 403)
         self.assertEqual(self.http("/api/settings", {"key": self.key}, auth=False)[0], 403)
@@ -161,6 +163,32 @@ class EngineTests(unittest.TestCase):
         reopened = Store(self.path)
         self.assertEqual(reopened.config("api")["key"], self.key)
         self.assertEqual(reopened.scope(), self.first)
+
+    def test_desktop_links_expire_and_cannot_be_replayed(self):
+        from xbot.__main__ import launcher_request
+        state = {"origin": self.server.origin, "cookie": self.cookie, "launcher": self.server.launcher}
+        self.assertEqual(self.http("/api/open", {})[0], 403)
+        with self.assertRaises(ValueError):
+            launcher_request(dict(state, launcher="invalid"), "open")
+        with self.assertRaises(ValueError):
+            launcher_request(dict(state, origin="https://example.org"), "open")
+        first = urlsplit(launcher_request(state, "open")["url"]).path
+        second = urlsplit(launcher_request(state, "open")["url"]).path
+        self.assertNotEqual(first, second)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(self.http, first, auth=False) for _ in range(2)]
+            results = sorted(job.result(timeout=5)[0] for job in jobs)
+        self.assertEqual(results, [303, 403])
+        self.assertEqual(self.http(first)[0], 403)
+        self.assertEqual(self.http(second, auth=False)[0], 303)
+        with patch("xbot.panel.time") as clock:
+            clock.monotonic.return_value = 100
+            expired = urlsplit(launcher_request(state, "open")["url"]).path
+            clock.monotonic.return_value = 160
+            self.assertEqual(self.http(expired, auth=False)[0], 403)
+        self.assertEqual(self.http("/")[0], 200)
+        self.assertNotIn(state["launcher"], json.dumps(self.api("state")))
+        self.assertIn("退出", launcher_request(state, "quit")["message"])
 
     def test_duplicate_inbox_and_restart(self):
         self.configure()
@@ -270,6 +298,55 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(self.engine.claim())
         self.assertEqual(self.channel.sent, [])
         self.assertEqual(self.turn("新的问题"), "完成")
+        self.assertFalse(self.api("state")["notice"])
+
+    def test_send_recovery_preserves_unrelated_notice(self):
+        self.engine._notice = "其他提示"
+        self.channel.fail = True
+        self.incoming("/帮助")
+        self.engine.process(self.engine.claim())
+        warning = self.api("state")["notice"]
+        self.assertIn("未确认", warning)
+        self.assertIn("其他提示", warning)
+        self.channel.fail = False
+        self.turn("/帮助")
+        self.assertEqual(self.api("state")["notice"], "其他提示")
+
+    def test_scheduled_ai_requires_a_current_session_before_billing(self):
+        self.configure()
+        def due():
+            now = datetime.now()
+            self.api("task", {"text": "查询", "mode": "run", "repeat": "once",
+                              "when": (now + timedelta(hours=1)).isoformat(timespec="minutes")})
+            with self.store.db(True) as db:
+                db.execute('UPDATE tasks SET "when"=? WHERE scope=? AND active=1',
+                           (now.isoformat(timespec="minutes"), self.scope))
+                return profile.claim(db, self.scope, now)
+
+        epoch = self.store.config("binding")["epoch"]
+        for token in (None, self.second + ":" + epoch + ":reply", self.first + ":expired:reply",
+                      self.first + ":" + epoch + ": "):
+            if token:
+                with self.store.db(True) as db:
+                    self.store.put(db, "reply", {"token": token})
+            self.engine.fire(due())
+            self.assertIn("未调用模型", self.api("state")["notice"])
+            last = self.api("messages")["items"][-1]
+            self.assertEqual(last["state"], "interrupted")
+            self.assertIn("定时查询已跳过", last["text"])
+            self.assertNotIn(epoch, last["text"])
+        self.assertEqual(self.channel.sent, [])
+        self.turn("/帮助")
+        self.assertFalse(self.api("state")["notice"])
+        with patch.object(self.channel, "state", return_value={"bound": True, "status": "connecting"}):
+            self.engine.fire(due())
+        self.model.assert_not_called()
+        self.assertEqual(len(self.channel.sent), 1)
+        self.turn("/帮助")
+        self.engine.fire(due())
+        self.model.assert_called_once()
+        self.assertEqual(self.channel.sent[-1][1], "完成")
+        self.assertFalse(self.api("state")["notice"])
 
     def test_cancel_expire_and_zero_cost_reminders(self):
         self.configure()
@@ -323,6 +400,48 @@ class EngineTests(unittest.TestCase):
         self.model.return_value = ({"action": "switch", "id": rid}, [])
         self.turn("换成同学")
         self.assertTrue(self.api("roles")["items"][1]["active"])
+
+    def test_wechat_transcripts_and_mixed_commands_are_not_authorization(self):
+        self.configure()
+        self.api("memory", {"text": "我的偏好"})
+        self.model.side_effect = None
+        self.model.return_value = ({"action": "list_memory"}, [])
+        for message, files in [
+            (wechat.VOICE + "/记忆", []),
+            ("请看这个\n" + wechat.VOICE + "列出记忆", []),
+            ("/记忆", [("a.txt", b"text")]),
+        ]:
+            self.assertIn("直接发文字", self.turn(message, files))
+            self.assertIsNone(self.model.call_args.kwargs["controls"])
+        self.model.return_value = ({"action": "memory", "text": "新偏好"}, [])
+        self.assertIn("直接发文字", self.turn(wechat.VOICE + "记住新偏好"))
+        self.assertEqual(self.turn("/记忆"), "我的偏好")
+
+    def test_queued_followup_can_see_newly_completed_reply_only(self):
+        self.configure()
+        self.incoming("画图")
+        first = self.engine.claim()
+        self.incoming("放大上图")
+        self.incoming("另一张图", [("later.png", b"later")])
+        self.model.side_effect = None
+        self.model.return_value = ("第一张已完成", [("first.png", b"first")])
+        self.engine.process(first)
+        self.engine.process(self.engine.claim())
+        call = self.model.call_args.kwargs
+        self.assertEqual(call["history"], [{"role": "user", "content": "画图"},
+                                            {"role": "assistant", "content": "第一张已完成"}])
+        self.assertEqual([row["name"] for row in call["previous"]], ["first.png"])
+        self.assertEqual(call["previous"][0]["load"](), b"first")
+
+    def test_unconfirmed_reply_is_not_in_followup_history(self):
+        self.configure()
+        self.incoming("生成")
+        self.incoming("上条呢")
+        self.channel.fail = True
+        self.engine.process(self.engine.claim())
+        self.channel.fail = False
+        self.engine.process(self.engine.claim())
+        self.assertEqual(self.model.call_args.kwargs["history"], [{"role": "user", "content": "生成"}])
 
     def test_rebinding_keeps_owner_data_but_invalidates_old_session(self):
         self.configure()

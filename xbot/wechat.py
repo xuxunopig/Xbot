@@ -16,6 +16,7 @@ import qrcode
 from .ilink import ILink, MAX_BYTES, ProtocolError, endpoint, filename, image_suffix
 
 MISSING_FILE = "[微信附件不可用，请重新发送原件。]"
+VOICE = "【微信语音转写】"
 MEDIA = {2: "image_item", 3: "voice_item", 4: "file_item", 5: "video_item"}
 
 
@@ -45,7 +46,8 @@ def session_token(binding, context):
     if not binding or not isinstance(context, str):
         return ""
     prefix = binding["scope"] + ":" + binding["epoch"] + ":"
-    return context[len(prefix):] if context.startswith(prefix) else ""
+    token = context[len(prefix):] if context.startswith(prefix) else ""
+    return token if token.strip() and token.isprintable() else ""
 
 
 def _qr(value):
@@ -97,7 +99,8 @@ def _contents(api, items):
             return
         payload = item.get(MEDIA[kind]) or {}
         if kind == 3 and isinstance(payload.get("text"), str) and payload["text"].strip():
-            target.append(payload["text"].strip())
+            # Preserve provenance through the durable queue, even in mixed messages.
+            target.append(VOICE + payload["text"].strip())
             return
         if len(files) >= 12 or not remaining:
             raise ProtocolError()

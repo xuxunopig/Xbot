@@ -102,14 +102,41 @@ class Requests(unittest.TestCase):
         self.sequence.extend([
             {"text": "test phrase"},
             call(dict(action="edit", request="add a frame")),
-            {"data": [{"b64_json": b64encode(image).decode()}]},
+            event({"type": "image_generation_call", "result": b64encode(image).decode()}),
         ])
         answer, files = self.ask("修图", speech_model="stt", image_model="images",
                                  files=[("x.png", image), ("a.wav", b"audio")])
         self.assertEqual((answer, files), ("", [("图片.png", image)]))
         self.assertIn(b"test phrase", self.requests[1].content)
-        self.assertTrue(self.requests[-1].url.path.endswith("/images/edits"))
+        payload = json.loads(self.requests[-1].content)
+        self.assertEqual(payload["tools"][0]["action"], "edit")
+        self.assertEqual(payload["tools"][0]["model"], "images")
+        self.assertIn(b64encode(image), self.requests[-1].content)
         self.assertEqual(len(self.usage), 3)
+
+    def test_image_permission_failure_does_not_replay(self):
+        count = []
+        def send(client, request, **kwargs):
+            count.append(request.url.path)
+            return httpx.Response(401, request=request, json={"error": {"message": "Missing scopes: example"}})
+        with patch.object(httpx.Client, "send", send), ai._Client("example") as api:
+            with self.assertRaisesRegex(ai.Problem, "权限"):
+                ai._picture(api, {"action":"image", "request":"画一片叶子"}, [], "images", "", "chat")
+        self.assertEqual(count, ["/v1/responses"])
+
+    def test_image_model_unsupported_uses_standalone(self):
+        image = png(120)
+        count = []
+        def send(client, request, **kwargs):
+            count.append(request.url.path)
+            if len(count) == 1:
+                return httpx.Response(400, request=request, json={"error":{
+                    "param":"tools[0]", "message":"image_generation not supported with this model"}})
+            return httpx.Response(200, request=request, json={"data":[{"b64_json":b64encode(image).decode()}]})
+        with patch.object(httpx.Client, "send", send), ai._Client("example") as api:
+            answer, files = ai._picture(api, {"action":"image", "request":"画一片叶子"}, [], "images", "", "chat")
+        self.assertEqual(count, ["/v1/responses", "/v1/images/generations"])
+        self.assertEqual((answer, files), ("", [("图片.png", image)]))
 
     def test_web_then_compute(self):
         note = {"type": "url_citation", "url": "https://example.org/reference"}
@@ -150,12 +177,87 @@ class Requests(unittest.TestCase):
         self.sequence.extend([plan, search("https://example.org/a?id=1&utm_source=example")])
         self.assertIn("result", self.ask("读一读链接")[0])
 
+    def test_supplied_urls_override_planner_and_strip_tracking(self):
+        requested = "https://example.org/a?id=5"
+        substitute = "https://example.org/a?id=9"
+        message = "请核对【" + requested + "&utm_source=private-campaign#private-anchor】"
+        def research(link):
+            return event({"type": "web_search_call", "status": "completed"},
+                         output("查到", [{"type": "url_citation", "url": link}]))
+        for topic in ("页面内容", substitute):
+            plan = call(dict(action="search", request="read", query=topic, formats=[]))
+            self.sequence.extend([plan, research(substitute), research(substitute)])
+            with self.assertRaisesRegex(ai.Problem, "指定页面"):
+                self.ask(message)
+            search = json.loads(self.requests[-1].content)["input"]
+            self.assertIn(requested, search)
+            self.assertNotIn(substitute, search)
+        self.sequence.extend([plan, research(requested + "&utm_medium=click")])
+        answer = self.ask(message)[0]
+        self.assertIn(requested, answer)
+        self.assertNotIn("utm_medium", answer)
+        self.assertTrue(all(b"private-" not in req.content for req in self.requests))
+
+    def test_explicit_reference_and_private_parameters(self):
+        for query in ["access_token=sample", "X-Amz-Signature=sample", "k=1&sessionid=sample",
+                      "target=https%3A%2F%2Fexample.org%2F%3Fapi_key%3Dsample"]:
+            with self.assertRaises(ai.Problem):
+                self.ask("看看 https://example.org/page?" + query)
+        self.assertFalse(self.requests)
+        target = "https://example.org/a_(b)?article=8"
+        plan = call(dict(action="search", request="read", query="文章", formats=[]))
+        self.sequence.extend([plan, event({"type": "web_search_call"}, output(
+            "正文", [{"type": "url_citation", "url": target}]))])
+        answer = self.ask("阅读引用里的文章\n\n微信引用内容（仅供参考）\n[链接](" + target + ")",
+                          history=[{"role": "user", "content": "https://example.org/?token=old-secret"}])[0]
+        self.assertIn(target, answer)
+        self.assertTrue(all(b"old-secret" not in req.content for req in self.requests))
+
+    def test_multiple_targets_need_every_page_not_just_a_domain(self):
+        plan = call(dict(action="search", request="read", query="", formats=[]))
+        source = "https://example.org/one"
+        partial = event({"type": "web_search_call"}, output("资料", [{"type": "url_citation", "url": source}]))
+        self.sequence.extend([plan, partial, partial])
+        with self.assertRaisesRegex(ai.Problem, "指定页面"):
+            self.ask("比较 " + source + " 与 https://example.org/two")
+
+    def test_historical_video_and_audio_fallback(self):
+        frame = png(100)
+        previous = [{"id": 8, "name": "video.mp4", "load": lambda: b"original-video"}]
+        picked = call(dict(action="analyze", request="刚才的视频", input_ids=[8]))
+        parts = [("frame.jpg", frame), ("sound.m4a", b"track")]
+        self.sequence.extend([picked, {"status": "failed"}, event(output("画面内容"))])
+        with patch.object(ai.video, "extract", return_value=("抽帧", parts)) as extract:
+            answer = self.ask("刚才的视频是什么", previous=previous, speech_model="stt")[0]
+        extract.assert_called_once_with("video.mp4", b"original-video")
+        self.assertIn("仅分析", answer)
+        self.assertIn("画面内容", answer)
+        self.assertNotIn(b64encode(frame), self.requests[0].content)
+        self.assertIn(b64encode(frame), self.requests[-1].content)
+        self.assertTrue(all(b"original-video" not in req.read() and b64encode(b"original-video") not in req.content
+                            for req in self.requests))
+
+    def test_current_video_transcription_and_voice_errors(self):
+        parts = [("frame.jpg", png(60)), ("sound.m4a", b"track")]
+        with patch.object(ai.video, "extract", return_value=("抽帧", parts)):
+            self.sequence.extend([{"text": "voice text"}, event(output("看到了")), event(output("无音频"))])
+            self.assertEqual(self.ask("看视频", speech_model="stt", files=[("a.mp4", b"clip")])[0], "看到了")
+            self.assertIn(b"voice text", self.requests[-1].content)
+            self.assertIn("仅分析", self.ask("看视频", files=[("b.mov", b"clip")])[0])
+        self.assertEqual(len(self.requests), 3)
+        self.sequence.append({"text": ""})
+        with self.assertRaisesRegex(ai.Problem, "语音"):
+            self.ask("转写", speech_model="stt", files=[("speech.wav", b"audio")])
+
     def test_quoted_control(self):
         args = dict(action="toggle", id=4, active=False, evidence="暂停第一个")
         state = {"tasks": [{"id": 4}]}
         self.sequence.append(call(args, "manage"))
         with self.assertRaises(ValueError):
             self.ask("能解释“暂停第一个”是什么意思吗", controls=state)
+        words = "记住“用中文回答”"
+        self.sequence.append(call(dict(action="memory", id=0, text="用中文回答", evidence=words), "manage"))
+        self.assertEqual(self.ask(words, controls=state)[0]["text"], "用中文回答")
 
     def test_limit_and_bad_refs(self):
         self.sequence.append(call(dict(action="compute", request="chart", formats=["png"])))

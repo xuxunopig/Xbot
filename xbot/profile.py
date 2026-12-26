@@ -97,16 +97,30 @@ def _markdown(source, filename):
     intro = ""
     name = ""
     if source.startswith("---\n"):
-        front, separator, rest = source[4:].partition("\n---")
-        if not separator:
+        parts = re.split(r"(?m)^---[ \t]*$", source[4:], maxsplit=1)
+        if len(parts) != 2:
             raise ValueError("角色文件开头的说明格式不完整。")
-        for line in front.splitlines():
+        front, rest = parts
+        lines = front.splitlines()
+        for index, line in enumerate(lines):
             key, sep, value = line.partition(":")
             if sep and key in ("name", "description"):
                 value = value.strip().strip("'\"")
                 if key == "name":
                     name = value
-                elif value not in ("|", ">", "|-", ">-"):
+                elif re.fullmatch(r"[|>][+-]?(?:\s+#.*)?", value):
+                    # Only the indented text block is data. Never load YAML tags,
+                    # referenced files, plugin declarations or execution options.
+                    block = []
+                    for n in range(index + 1, len(lines)):
+                        row = lines[n]
+                        if row.strip() and not row[0].isspace():
+                            break
+                        block.append(row.strip())
+                    intro = "\n".join(block).strip()
+                    if value[0] == ">":
+                        intro = re.sub(r"(?<!\n)\n(?!\n)", " ", intro)
+                else:
                     intro = value
         source = rest.strip()
     heading = re.match(r"^#\s+([^\n]+)(?:\n|$)", source)

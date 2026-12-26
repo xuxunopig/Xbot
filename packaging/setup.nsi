@@ -23,6 +23,9 @@ VIAddVersionKey "LegalCopyright" "Xbot contributors"
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 Xbot"
 !define MUI_WELCOMEPAGE_TEXT "本机微信 AI 助手$\r$\n$\r$\n安装包已包含运行环境。首次启动后，请配置你自己的 OpenAI API 密钥并用本人微信扫码。$\r$\n$\r$\n模型服务可能产生费用。微信和模型服务均由各自平台提供。"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_LICENSEPAGE_TEXT_TOP "请阅读 Xbot 与随附运行环境的许可。"
+!define MUI_LICENSEPAGE_BUTTON "同意并继续"
+!insertmacro MUI_PAGE_LICENSE "terms.txt"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -35,6 +38,13 @@ VIAddVersionKey "LegalCopyright" "Xbot contributors"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
+  IfSilent 0 interactive
+  ${GetParameters} $0
+  ${GetOptions} $0 "/ACCEPTTERMS=" $1
+  StrCmp $1 "1" interactive
+    SetErrorLevel 3
+    Abort
+  interactive:
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
     MessageBox MB_OK|MB_ICONSTOP "请在 64 位 Windows 10 或 11 电脑上安装。" /SD IDOK
@@ -49,6 +59,8 @@ FunctionEnd
 Section "Xbot 主程序和运行环境" core
   SectionIn RO
   SetShellVarContext current
+  StrCpy $1 "$INSTDIR" 2
+  StrCmp $1 "\\" unsafeFolder
   ReadRegStr $0 HKCU "Software\XbotCommunity" "InstallDir"
   ${If} $0 != ""
   ${AndIf} $0 != "$INSTDIR"
@@ -89,7 +101,7 @@ Section "Xbot 主程序和运行环境" core
   rejectFolder:
     FindClose $0
   unsafeFolder:
-    MessageBox MB_OK|MB_ICONSTOP "为保护已有文件，请选择空文件夹，或使用卸载时只保留了 Xbot 数据的原目录。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "请选择仅本人使用的本机空文件夹，或卸载时只保留了 Xbot 数据的原目录。" /SD IDOK
     Abort
   checkedFolder:
     FindClose $0
@@ -128,12 +140,24 @@ Section /o "登录 Windows 时在后台启动" autostart
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "XbotCommunity" '"$INSTDIR\runtime\pythonw.exe" -IB -m xbot --quiet'
 SectionEnd
 
+!macro VerifyDirectory PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i.r8'
+  ${If} $8 != -1
+    IntOp $9 $8 & 0x400
+    ${If} $9 != 0
+      MessageBox MB_OK|MB_ICONSTOP "安装目录中有指向其他位置的链接，已停止卸载。请检查安装目录。" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Section "Uninstall"
   SetShellVarContext current
   ReadRegStr $0 HKCU "Software\XbotCommunity" "InstallDir"
   ${If} $0 != "$INSTDIR"
     Abort
   ${EndIf}
+  !include "guards.nsh"
   IfFileExists "$INSTDIR\runtime\pythonw.exe" stopApp
   IfFileExists "$INSTDIR\Data\session" 0 stopped
   stopApp:

@@ -73,7 +73,11 @@ async function request(path, body, timeout = 15000) {
     if (response.status === 409) refresh();
     if (epoch !== state?.epoch) throw new Error("微信绑定已变化，请重新操作。");
   }
-  if (!response.ok) throw new Error(data.error || "操作失败，请稍后重试。");
+  if (!response.ok) {
+    const error = new Error(data.error || "操作失败，请稍后重试。");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -156,6 +160,7 @@ function showConnection() {
     (stage === "connected" ? "现在可以在微信里给 Xbot 发消息了。" :
       stage === "scan" ? "在手机上确认登录，请勿分享二维码。" : ""));
   $("scan-icon").hidden = canScan || stage === "pin";
+  $("wx-permission").hidden = stage === "connected";
   $("qr").hidden = !canScan;
   if (canScan && $("qr").getAttribute("src") !== wx.qr) $("qr").src = wx.qr;
   if (!canScan) $("qr").removeAttribute("src");
@@ -192,9 +197,13 @@ function render(previous) {
   showConnection();
   if (!previous) navigate();
   else if (state.configured !== previous.configured) layout();
-  if (route === "messages" && !chatBusy && !text("query") && chatCount !== state.count) {
-    if (nearEnd()) loadMessages();
-    else $("latest").hidden = false;
+  if (route === "messages" && !chatBusy) {
+    const changed = !text("query") && chatCount !== state.count;
+    if (changed && nearEnd()) loadMessages();
+    else {
+      if (changed) $("latest").hidden = false;
+      refreshDelivery();
+    }
   }
   if (libraries[route] && !libraryBusy && !$("editor").open && Date.now() > nextLibrary) refreshList(true);
 }
@@ -215,7 +224,12 @@ async function refresh() {
     $("loading").hidden = true;
     note("service","连接中断","bad");
     $("offline").hidden = false;
-    note("offline",err.message + " 正在尝试重新连接…");
+    if (err.status === 403) {
+      stopped = true;
+      if ($("editor").open) $("editor").close();
+      document.querySelector("aside").hidden = true;
+      document.querySelector("main").replaceChildren(element("article","empty",err.message));
+    } else note("offline",err.message + " 正在尝试重新连接…");
   } finally {
     if (run === stateRun && !stopped) {
       const pending = ["scan","pin","connecting"].includes(state?.wechat.status);
@@ -259,7 +273,7 @@ async function connect(action) {
   if (action === "logout" && state.wechat.bound &&
       !confirm("解除绑定后将停止收发、取消待处理请求并暂停提醒。原账号重新扫码可恢复资料，提醒需手动启用。确定解除吗？")) return;
   if (action === "login" && state.wechat.bound &&
-      !confirm("重新扫码会断开当前账号、取消待处理请求并暂停提醒。原账号可恢复资料，其他账号不会继承。继续吗？")) return;
+      !confirm("重新扫码会断开当前账号、取消待处理请求并暂停提醒。新账号可使用本机 API 额度，无法查看原账号资料。确定继续吗？")) return;
   connecting = true;
   showConnection();
   note("wx-result","正在处理…");
@@ -524,6 +538,33 @@ function highlight(target, value, query) {
   }
   target.append(value.slice(last));
 }
+const delivery = {
+  queued:"排队中", working:"处理中", interrupted:"处理已中断", sending:"正在发送",
+  accepted:"微信接口已受理", unknown:"微信未确认发送"
+};
+const pending = new Set(["queued","working","sending"]);
+function showDelivery(item) {
+  item.label.textContent = delivery[item.state] || "";
+  item.label.dataset.level = ["interrupted","unknown"].includes(item.state) ? "bad" : "";
+}
+async function refreshDelivery() {
+  const last = chatPage.findLast(item => pending.has(item.state));
+  if (!last) return;
+  const run = chatRun;
+  try {
+    const result = await request("messages?before=" + (last.id + 1));
+    if (run !== chatRun) return;
+    const states = new Map(result.items.map(item => [item.id,item.state]));
+    for (const item of chatPage) {
+      if (pending.has(item.state) && states.has(item.id)) {
+        item.state = states.get(item.id);
+        showDelivery(item);
+      }
+    }
+  } catch (err) {
+    if (run === chatRun) note("chat-result",err.message,"retry");
+  }
+}
 function paintChat() {
   const group = document.createDocumentFragment();
   let day = null;
@@ -558,6 +599,9 @@ function paintChat() {
     const timestamp = element("time","",timeFmt.format(date));
     timestamp.dateTime = date.toISOString();
     timestamp.title = day + " " + timeFmt.format(date) + ":" + String(date.getUTCSeconds()).padStart(2,"0") + " 北京时间";
+    item.label = element("span");
+    showDelivery(item);
+    timestamp.append(item.label);
     body.append(timestamp);
     const del = action("", () => removeMessage(item,del), "flat danger icon");
     del.title = "删除这条消息";

@@ -25,7 +25,7 @@ requirements.txt 锁定发行版本和 SHA-256。各包保留源文件及 runtim
 | qrcode | BSD-3-Clause，所含 [QRCode for JavaScript](https://github.com/kazuhikoarase/qrcode-generator) 的 MIT 许可见 [notices/qrcode-generator.txt](notices/qrcode-generator.txt)。QR Code 为 DENSO WAVE INCORPORATED 的注册商标 |
 | colorama | BSD-3-Clause |
 | certifi | MPL-2.0；提供未修改源码和证书集合，见 notices/certifi-MPL-2.0.txt 及 [源代码](https://pypi.org/project/certifi/2026.11.20/#files) |
-| Pillow | MIT-CMU 及组件许可，见 notices/Pillow-credits.txt 和包内 licenses/LICENSE。安装包排除未使用的 ImageMath 与 _imagingmath，详见 [安全公告](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)。 |
+| Pillow | MIT-CMU 及组件许可，见 [原生组件声明](notices/Pillow-credits.txt) 和包内 licenses/LICENSE。安装包不含 AVIF 插件及其编解码器，也不含受[安全公告](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)影响的 ImageMath 和 _imagingmath。 |
 
 ## 数据来源
 

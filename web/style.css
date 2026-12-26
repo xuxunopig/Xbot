@@ -98,6 +98,7 @@ summary {width:fit-content;cursor:pointer;color:var(--accent);font-weight:500}
 #qr {max-width:100%;height:auto;image-rendering:pixelated;background:white;border-radius:6px}
 .status {font-size:1.1rem;font-weight:600}
 #wx-info {max-width:290px;white-space:pre-line}
+#wx-permission {max-width:310px;margin:0}
 #pin-form {max-width:220px}
 #pin {margin-bottom:12px}
 #wx-result {text-align:center}
@@ -126,6 +127,7 @@ dd {text-align:right;font-weight:500}
 .bubble {max-width:100%;background:var(--page);border-radius:4px 13px 13px 13px;padding:10px 14px;white-space:pre-wrap;line-height:1.65;overflow-wrap:anywhere}
 .me .bubble {background:var(--bubble);border-radius:13px 4px 13px 13px}
 .line time {font-size:.8rem;color:var(--muted)}
+.line time span:not(:empty) {margin-left:8px}
 .line .icon {opacity:.45}
 .line:is(:hover,:focus-within) .icon {opacity:1}
 mark {color:#3a2b08;background:#ffe28e;border-radius:2px}

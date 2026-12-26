@@ -143,7 +143,7 @@ def daily(src,start,end):
         notes[d]=WEATHER[body["weather_code"][i]]
         if "temperature_2m_min" in fields and "temperature_2m_max" in fields:
             require(body["temperature_2m_min"][i]<=body["temperature_2m_max"][i],"最高与最低温矛盾")
-    return Series(start,end,"open-meteo.com · CC BY 4.0",url,[titles[k] for k in fields],
+    return Series(start,end,"Open-Meteo · 重绘 · CC BY 4.0 · creativecommons.org/licenses/by/4.0/",url,[titles[k] for k in fields],
                   [data["daily_units"][f] for f in fields],rows,"daily",notes)
 
 

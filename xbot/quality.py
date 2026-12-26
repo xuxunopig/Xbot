@@ -181,6 +181,12 @@ def inspect(name,data):
         need("/OpenAction" not in pdf.root_object or not isinstance(pdf.root_object["/OpenAction"], dict), "PDF 包含自动操作")
     if suffix not in {".xlsx",".pptx",".docx"}:
         return
+    _office_structure(data,suffix)
+    if suffix==".xlsx":
+        workbook(data)
+
+
+def _office_structure(data,suffix):
     with ZipFile(io.BytesIO(data)) as z:
         entries=z.infolist()
         need(0<len(entries)<=3000 and sum(i.file_size for i in entries)<=80000000,"压缩文件结构或体积异常")
@@ -200,10 +206,98 @@ def inspect(name,data):
                 if entry=="word/document.xml" or re.fullmatch(r"ppt/slides/slide\d+\.xml",entry):
                     units+=1
                     need(any(n.tag.endswith("}t") and n.text and n.text.strip() or n.tag.endswith(("}blip","}chart","}pic")) for n in doc.iter()),"文档或幻灯片内容为空")
-        if suffix==".xlsx":
-            workbook(data)
-        else:
+        if suffix!=".xlsx":
             need(units,"缺少正文或幻灯片")
+
+
+def workbook_layout(data, *, verified=False):
+    """Read the attachment, not a provider's spreadsheet preview. Never follow links."""
+    import openpyxl
+    try:
+        if not verified:
+            _office_structure(data,".xlsx")
+        book=openpyxl.load_workbook(io.BytesIO(data),read_only=True,data_only=False,keep_links=False)
+        result={}
+        try:
+            with ZipFile(io.BytesIO(data)) as archive:
+                for sheet in book.worksheets:
+                    # Read-only mode avoids instantiating all cells but omits panes
+                    # and hyperlinks. Read those from the same validated OOXML part.
+                    path=sheet._worksheet_path
+                    folder,filename=path.rsplit("/",1)
+                    rels=folder+"/_rels/"+filename+".rels"
+                    targets={}
+                    if rels in archive.namelist():
+                        targets={item.get("Id"):item.get("Target") for item in ET.fromstring(archive.read(rels))
+                                 if item.get("Type","").endswith("/hyperlink")}
+                    xml=ET.fromstring(archive.read(path))
+                    pane=xml.find(".//{*}pane")
+                    frozen=""
+                    if pane is not None and pane.get("state","").startswith("frozen"):
+                        frozen=pane.get("topLeftCell","")
+                        if not re.fullmatch(r"[A-Z]{1,3}[1-9]\d{0,6}",frozen):
+                            frozen=""
+                    links={}
+                    for item in xml.iterfind(".//{*}hyperlink"):
+                        rid=next((v for k,v in item.attrib.items() if k.endswith("}id")),None)
+                        links[item.get("ref")]=(targets.get(rid),item.get("location"))
+                    # The sample is only for comparing leading columns. It is never
+                    # included in the model hint or in a failure diagnostic.
+                    sheet.reset_dimensions()
+                    top=list(sheet.iter_rows(max_row=6,max_col=128,values_only=True))
+                    header=[str(v) if v is not None else "" for v in top[0]] if top else []
+                    while header and not header[-1]:
+                        header.pop()
+                    result[sheet.title]=dict(header=header,frozen=frozen,links=links,
+                                             sample=[row[0] for row in top[1:]],
+                                             visible=sheet.sheet_state=="visible")
+            return result
+        finally:
+            book.close()
+    except Invalid:
+        raise
+    except Exception:
+        raise Invalid("无法核对 Excel 原表结构，请确认文件未加密且能够正常打开") from None
+
+
+def check_workbook_edit(source, files, goal):
+    """Reject demonstrated shifts or broken preservation, not unrelated redesigns."""
+    books=[raw for name,raw in files if name.lower().endswith(".xlsx")]
+    if not source or len(books)!=1:
+        return
+    result=workbook_layout(books[0],verified=True)
+    redesign=re.search(r"重制|重做|重建|重排|重新(?:制作|设计|排|整理)|另[做建]|新建|汇总表|透视表|"
+                       r"rebuild|redesign|pivot|new (?:table|workbook)",goal,re.I)
+    index_requested=re.search(r"(?:增加|添加|加上|补|插入|新增|保留|生成|设为|改成|放|创建|设置).{0,10}(?:序号|编号|索引|行号|index)|"
+                              r"\b(?:add|insert|include|keep|create)\b.{0,30}\b(?:index|row numbers?)\b",goal,re.I)
+    keep=re.search(r"(?:保留|保持|不动|不改|沿用).{0,8}(?:原表|原有表|原始表|原列|原有列|原始列|原格式|原布局|原结构)|"
+                   r"原表.{0,8}不变|(?:keep|preserve).{0,16}(?:original|existing) (?:sheet|table|layout|columns)",goal,re.I)
+    keep_links=re.search(r"(?:保留|保持|沿用|不改).{0,20}(?:链接|网址)|(?:keep|preserve).{0,30}(?:links|urls)",goal,re.I)
+    for title,old in source.items():
+        if not old["visible"]:
+            continue
+        new=result.get(title)
+        if not new and len(source)==len(result)==1:
+            new=next(iter(result.values()))
+        if not new:
+            continue
+        before,after=old["header"],new["header"]
+        if before and after and not (index_requested or redesign):
+            shifted=before[:127]==after[1:1+min(127,len(before))]
+            series=[v for v in new["sample"] if v is not None]
+            numbered=len(series)>=2 and series in (list(range(len(series))),list(range(1,len(series)+1)))
+            implicit=bool(re.fullmatch(r"index|level_0|unnamed:\s*0",after[0].strip(),re.I))
+            if shifted and (implicit or (not after[0] and numbered)):
+                raise Invalid("首列多出原表没有的索引，原列整体右移。请从原件重做，去掉额外索引并核对公式、链接和冻结位置")
+            changing_layout=re.search(r"改名|重命名|表头|首行|标题|换列|移动|插入|删列|排序|调换|调整.{0,6}列|rename|reorder|insert",goal,re.I)
+            if keep and not changing_layout:
+                need(after[:len(before)]==before,"原表首行列名或顺序发生变化，请恢复未要求修改的原列")
+                if old["frozen"] and not re.search(r"冻结|取消锁定|freeze",goal,re.I):
+                    need(old["frozen"]==new["frozen"],"原表冻结位置已变化，请恢复至 "+old["frozen"])
+        if keep_links:
+            from collections import Counter
+            missing=Counter(old["links"].values())-Counter(new["links"].values())
+            need(not missing,"原表有可点击的超链接丢失或目标被改动，请恢复原链接而非只保留显示文字")
 
 
 def verified(files, formats):

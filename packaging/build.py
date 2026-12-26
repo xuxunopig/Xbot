@@ -51,7 +51,7 @@ def unpack(file,dest,wheel=False):
             if ".." in PurePosixPath(name).parts or name.startswith("/") or any(c in name for c in '\\:$"\n\r'):
                 raise ValueError(name)
             if wheel:
-                if re.match(r"(?i)PIL/(?:ImageMath|_imagingmath)\.",name):
+                if re.match(r"(?i)PIL/(?:ImageMath|_imagingmath|AvifImagePlugin|_avif)\.",name):
                     continue
                 if name.endswith((".pth",".pyc",".exe")) or ".data/" in name:
                     raise ValueError(name)
@@ -97,7 +97,16 @@ def build(out,cache):
     subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-File",str(ROOT/"packaging/frames.ps1"),
                     str(area/"Frames.exe")],check=True)
     shutil.copyfile(ROOT/"packaging/setup.nsi",out/"setup.nsi")
-    terms="\n\n".join((area/p).read_text("utf8") for p in ("LICENSE","THIRD_PARTY.md","runtime/LICENSE.txt"))
+    runtime=(area/"runtime/LICENSE.txt").read_text("utf8")
+    first=runtime.index("Additional Conditions for this Windows binary build")
+    end=runtime.index("file, or by other licenses as marked.", first)+len("file, or by other licenses as marked.")
+    terms="\n\n".join((
+        "Xbot 适用于本人授权的单个微信账号。使用模型和工具可能产生费用。请仅处理有权使用的内容。",
+        "自有代码采用 MIT 许可。随附的 Microsoft 可分发代码仅限在 Microsoft 平台上使用。"
+        "请保留版权、商标和专利声明，不得暗示 Microsoft 背书，或用于恶意、欺骗性或非法程序。"
+        "再次分发时，须要求下游分发者及最终用户同意同等保护条款。"
+        "点击同意即表示接受下列条件。其他组件许可见安装目录 THIRD_PARTY.md、notices 和 runtime。",
+        runtime[first:end],(area/"LICENSE").read_text("utf8")))
     (out/"terms.txt").write_text(terms,encoding="utf-16")
     manifest={}
     dirs=set()
@@ -116,6 +125,11 @@ def build(out,cache):
         manifest[name]=sha(file)
     for folder in sorted(dirs,key=lambda s:(-len(s),s)):
         remove.append('RMDir "$INSTDIR\\'+folder+'"')
+    # A directory replaced by a junction must not redirect named uninstall
+    # operations into an unrelated directory.
+    guards=['!insertmacro VerifyDirectory "$INSTDIR"']
+    guards.extend('!insertmacro VerifyDirectory "$INSTDIR\\'+n+'"' for n in sorted(dirs | {"Data"}))
+    (out/"guards.nsh").write_text("\n".join(guards),encoding="utf-8-sig")
     for fn,lines in (("install",put),("uninstall",remove)):
         (out/(fn+".nsh")).write_text("\n".join(lines),encoding="utf-8-sig")
     (out/"manifest.json").write_text(json.dumps(manifest,indent=1),encoding="utf8")

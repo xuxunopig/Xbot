@@ -117,7 +117,7 @@ def render(series, goal):
         if dates[i] in series.notes:
             label(xs[i],last+90,series.notes[dates[i]],25,ink,"mm",150)
     draw.rounded_rectangle((58,height-94,width-58,height-27),13,fill="#eff5f7")
-    label(82,height-61,"来源   "+series.source,23,quiet,limit=670)
+    label(82,height-61,"来源   "+series.source,23,quiet,limit=940 if series.cadence=="daily" else 670)
     note="按来源有报价的日期排列，缺失日未补值" if series.cadence=="sessions" else "按日排列"
     label(width-82,height-61,note+"    ·    "+datetime.now(LOCAL).strftime("北京时间 %m/%d %H:%M 获取"),21,quiet,"rm",740)
     buf=BytesIO()

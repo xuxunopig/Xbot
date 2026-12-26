@@ -81,6 +81,7 @@
             <img id="qr" width="245" height="245" hidden alt="请使用手机微信扫码绑定">
             <div id="wx-status" class="status" role="status"></div>
             <p id="wx-info"></p>
+            <p id="wx-permission" class="fine">仅限本人扫码。绑定的微信账号可使用本机 API 额度。首个绑定的账号会接收预先添加的角色、记忆和提醒。</p>
             <form id="pin-form" hidden>
               <label for="pin">微信验证码</label>
               <input id="pin" placeholder="输入验证码" inputmode="numeric" pattern="[0-9]{4,8}" title="请输入手机上显示的 4 至 8 位数字" autocomplete="off" maxlength="8" required>
@@ -95,7 +96,7 @@
         </article>
         <div id="summary" hidden>
           <article>
-            <h2>本机使用情况</h2>
+            <h2>当前账号用量</h2>
             <div class="usage">
               <div>聊天消息<strong id="count"></strong></div>
               <div>进行中<strong id="active"></strong></div>

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from xbot.ilink import API, ILink, ProtocolError, _cdn_aes, endpoint, filename
-from xbot.wechat import Channel, MISSING_FILE, _chunks, _login_call, Notice
+from xbot.wechat import Channel, MISSING_FILE, VOICE, _chunks, _login_call, Notice
 
 
 def client(handler):
@@ -137,7 +137,7 @@ class WeChatTest(TestCase):
         self.assertEqual(len(self.inbox), 1)
         mid, text, files, context = self.inbox[0]
         self.assertTrue(mid.startswith("a" * 32 + ":"))
-        self.assertIn("问题\n语音内容", text)
+        self.assertIn("问题\n" + VOICE + "语音内容", text)
         self.assertIn("资料", text)
         self.assertEqual(context, self.context)
         self.assertFalse(files)

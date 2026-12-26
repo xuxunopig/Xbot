@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import secrets
+import threading
+import time
 from urllib.parse import parse_qs,quote,urlsplit
 
 from . import VERSION, ai
@@ -23,11 +25,28 @@ class Panel(ThreadingHTTPServer):
     def __init__(self,engine):
         self.engine=engine
         self.session=secrets.token_urlsafe(32)
-        self.entry=secrets.token_urlsafe(32)
+        self.launcher=secrets.token_urlsafe(32)
+        self._entries={}
+        self._entry_lock=threading.Lock()
         super().__init__(("127.0.0.1",0),Handler)
         self.host="127.0.0.1:"+str(self.server_port)
         self.origin="http://"+self.host
-        self.url=self.origin+"/open/"+self.entry
+
+    @property
+    def url(self):
+        """Issue a single-use shortcut. Only the local launcher may request more."""
+        with self._entry_lock:
+            now=time.monotonic()
+            self._entries={k:v for k,v in self._entries.items() if v>now}
+            if len(self._entries)>=16:
+                self._entries.pop(next(iter(self._entries)))
+            path="/open/"+secrets.token_urlsafe(32)
+            self._entries[path]=now+60
+            return self.origin+path
+
+    def consume(self,path):
+        with self._entry_lock:
+            return self._entries.pop(path,0)>time.monotonic()
 
     def handle_error(self, request, client_address):
         pass
@@ -114,12 +133,17 @@ class Handler(BaseHTTPRequestHandler):
         req=urlsplit(self.path)
         if self.headers.get("Host")!=app.host or self.headers.get("Origin",app.origin)!=app.origin:
             return self.respond({"error":"仅限本机访问。"},403)
-        if req.path=="/open/"+app.entry and self.command=="GET":
+        if req.path.startswith("/open/") and self.command=="GET":
+            if not app.consume(req.path):
+                return self.respond("链接已失效，请从桌面重新打开 Xbot 管理中心。".encode(),403,"text/plain; charset=utf-8")
             return self.respond(b"",303,headers={"Location":"/","Set-Cookie":
                 f"xbot{app.server_port}={app.session}; Path=/; HttpOnly; SameSite=Strict"})
         cookie=SimpleCookie(self.headers.get("Cookie","")).get("xbot"+str(app.server_port))
         if not cookie or not secrets.compare_digest(cookie.value,app.session):
-            return self.respond("请从桌面重新打开 Xbot 管理中心。".encode(),403,"text/plain; charset=utf-8")
+            message="会话已失效，请从桌面重新打开 Xbot 管理中心。"
+            if req.path.startswith("/api/"):
+                return self.respond({"error":message},403)
+            return self.respond(message.encode(),403,"text/plain; charset=utf-8")
         if self.command=="GET" and req.path in STATIC:
             name,mime=STATIC[req.path]
             return self.respond((WEB/name).read_bytes(),200,mime)
@@ -137,6 +161,11 @@ class Handler(BaseHTTPRequestHandler):
         action=req.path[5:]
         if self.command=="GET" and action=="state":
             return self.respond(app.state())
+        if action=="open":
+            if (self.command!="POST" or "Origin" in self.headers or
+                    not secrets.compare_digest(self.headers.get("X-Xbot-Launch",""),app.launcher)):
+                return self.respond({"error":"请从桌面打开 Xbot 管理中心。"},403)
+            return self.respond({"url":app.url})
         scope,epoch=store.identity()
         if action!="quit" and self.headers.get("X-Xbot-Epoch")!=epoch:
             raise BindingChanged()
